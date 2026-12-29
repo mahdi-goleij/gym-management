@@ -1,26 +1,103 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* ================================
+     حالت تاریک و اصلی (تنظیم‌شده روی ترکیب شماره ۳)
+     پس‌زمینه: #23262f | متن و هایلایت: #b4fe6e
+  ================================ */
+  --background: #23262f; /* کربنی تیره و اسپرت */
+  --foreground: #b4fe6e; /* لیمویی نئونی درخشان */
+
+  --primary: #b4fe6e; /* لیمویی نئونی برای دکمه‌ها و المان‌ها */
+  --primary-hover: #a2f05a;
+  --primary-active: #8edc45;
+
+  --accent: #39ff88; /* سبز ورزشی برای وضعیت‌های خاص */
+  --accent-hover: #2ee677;
+
+  --surface: #2c303c; /* کارت‌ها با عمق و کنتراست مناسب روی کربنی */
+  --surface-elevated: #353945;
+  --surface-muted: #1d2028;
+
+  --text: #b4fe6e;
+  --text-muted: #d4ff9c;
+  --text-subtle: #8da963;
+  --text-inverse: #23262f;
+
+  --border: #3f4454;
+  --border-hover: #52586b;
+  --border-focus: #b4fe6e;
+
+  --success: #39ff88;
+  --danger: #ff6b6b;
+  --warning: #ffd166;
+  --info: #38bdf8;
+
+  --input-background: #1d2028;
+  --input-border: #3f4454;
+  --placeholder: #8da963;
+  --focus-ring: rgb(180 254 110 / 25%);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-active: var(--primary-active);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-surface: var(--surface);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-muted: var(--surface-muted);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-subtle: var(--text-subtle);
+  --color-text-inverse: var(--text-inverse);
+  --color-border: var(--border);
+  --color-success: var(--success);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
 }
 
 body {
-  background: var(--background);
+  min-height: 100vh;
+  margin: 0;
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family:
+    "Vazirmatn",
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+
+/* کارت‌های گرادیانت مینیمال هماهنگ با ترکیب ۳ */
+.card-gradient {
+  background: linear-gradient(
+    135deg,
+    var(--surface) 0%,
+    var(--surface-muted) 100%
+  );
+  border: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s ease;
+}
+
+.card-gradient:hover {
+  border-color: var(--border-hover);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 30px -10px rgba(180, 254, 110, 0.15);
 }
