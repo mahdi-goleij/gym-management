@@ -149,20 +149,33 @@ export function MemberForm({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <CurrencyInput
-              control={control}
-              name="paidAmount"
-              label="مبلغ پرداخت‌شده"
-              hint={selectedPkg ? `شهریه کامل پکیج: ${formatCurrency(selectedPkg.priceAmount)}` : undefined}
-            />
-            <FormSelect
-              control={control}
-              name="paymentMethod"
-              label="روش پرداخت"
-              options={PAYMENT_METHODS.map((m) => ({ value: m, label: m }))}
-            />
-          </div>
+          {mode === "create" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <CurrencyInput
+                control={control}
+                name="paidAmount"
+                label="مبلغ پرداخت‌شده"
+                hint={selectedPkg ? `شهریه کامل پکیج: ${formatCurrency(selectedPkg.priceAmount)}` : undefined}
+              />
+              <FormSelect
+                control={control}
+                name="paymentMethod"
+                label="روش پرداخت"
+                options={PAYMENT_METHODS.map((m) => ({ value: m, label: m }))}
+              />
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-surface-muted border border-border/70 text-xs text-text-subtle">
+              مانده مالی فعلی — پرداخت‌شده:{" "}
+              <strong className="text-success">{formatCurrency(initialMember?.paidAmount ?? 0)}</strong>
+              {" • "}
+              بدهی:{" "}
+              <strong className="text-warning">{formatCurrency(initialMember?.debtAmount ?? 0)}</strong>
+              <span className="block mt-1">
+                برای جلوگیری از خطای حسابرسی، تمام تغییرات مالی و ثبت پرداخت فقط از بخش «امور مالی» انجام می‌شود.
+              </span>
+            </div>
+          )}
 
           <FormTextarea
             control={control}

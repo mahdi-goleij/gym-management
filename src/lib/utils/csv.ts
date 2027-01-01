@@ -1,12 +1,27 @@
 /**
  * ساخت و دانلود فایل CSV با BOM برای نمایش صحیح حروف فارسی در Excel
+ * و خنثی‌سازی Formula Injection (پیشوندگذاری ' برای سلول‌های شروع‌شده با = + - @ \t \r)
  */
-export function downloadCsv(filename: string, headers: string[], rows: (string | number | undefined | null)[][]) {
+export function sanitizeCsvCell(value: string | number | undefined | null): string {
+  if (value === null || value === undefined) return "";
+  const raw = String(value);
+  if (typeof value === "number") return raw;
+  if (/^[=+\-@\t\r]/.test(raw)) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+export function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number | undefined | null)[][]
+) {
   if (typeof window === "undefined") return;
 
   const escapeCell = (value: string | number | undefined | null) => {
-    const str = value === null || value === undefined ? "" : String(value);
-    const escaped = str.replace(/"/g, '""');
+    const safe = sanitizeCsvCell(value);
+    const escaped = safe.replace(/"/g, '""');
     return `"${escaped}"`;
   };
 

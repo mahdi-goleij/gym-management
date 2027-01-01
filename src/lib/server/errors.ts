@@ -49,6 +49,21 @@ export function handleRouteError(err: unknown) {
   if (err instanceof AppError) {
     return jsonError(err.message, err.status, err.fieldErrors);
   }
+
+  // Handle Prisma known request errors cleanly without leaking schema internals
+  if (err && typeof err === "object" && "code" in err) {
+    const code = (err as { code?: string; meta?: { target?: unknown } }).code;
+    if (code === "P2002") {
+      return jsonError("مقدار واردشده تکراری است و قبلاً ثبت شده است.", 409);
+    }
+    if (code === "P2025") {
+      return jsonError("رکورد مورد نظر یافت نشد.", 404);
+    }
+    if (code === "P2003") {
+      return jsonError("به‌دلیل وابستگی اطلاعاتی، انجام این عملیات ممکن نیست.", 409);
+    }
+  }
+
   console.error("[API Error]", err);
   return jsonError("خطای داخلی سرور رخ داد. لطفاً دوباره تلاش کنید.", 500);
 }

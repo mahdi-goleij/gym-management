@@ -1,31 +1,54 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb, readDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { generateInvoiceNumber, makeId, refreshMemberStatus } from "@/lib/server/repository";
+import { createInvoiceTx, makeId } from "@/lib/server/finance";
+import { mapMember } from "@/lib/server/mappers";
+import { repository } from "@/lib/server/repository";
 import { memberFormSchema } from "@/lib/validators";
 import { addDaysIso, buildPackageDisplayName, todayIso } from "@/lib/utils";
-import type { Member, Payment } from "@/types";
 
 export async function GET() {
   try {
     const auth = await requireRole(["manager", "trainer", "athlete"]);
     if (auth.errorResponse) return auth.errorResponse;
 
-    const db = await readDb();
-    const warningDays = db.settings.autoReminderDays || 7;
-    const allMembers = db.members.map((m) => refreshMemberStatus(m, warningDays));
-    const user = db.users.find((u) => u.id === auth.session.userId);
+    const settings = await repository.getSettings();
+    const warningDays = settings.autoReminderDays || 7;
 
     if (auth.session.role === "manager") {
-      return jsonSuccess(allMembers);
+      const members = await prisma.member.findMany({
+        include: { trainer: { select: { fullName: true } } },
+        orderBy: { createdAt: "desc" },
+      });
+      return jsonSuccess(members.map((m) => mapMember(m, warningDays)));
     }
+
     if (auth.session.role === "trainer") {
-      const trainer = db.trainers.find((t) => t.id === user?.trainerId || t.mobile === auth.session.phone);
-      return jsonSuccess(allMembers.filter((m) => m.trainerId === trainer?.id));
+      const trainer = auth.session.trainerId
+        ? { id: auth.session.trainerId }
+        : await prisma.trainer.findFirst({ where: { mobile: auth.session.phone }, select: { id: true } });
+
+      if (!trainer) return jsonSuccess([]);
+
+      const members = await prisma.member.findMany({
+        where: { trainerId: trainer.id },
+        include: { trainer: { select: { fullName: true } } },
+        orderBy: { createdAt: "desc" },
+      });
+      return jsonSuccess(members.map((m) => mapMember(m, warningDays)));
     }
-    const self = allMembers.filter((m) => m.id === user?.memberId || m.phoneNumber === auth.session.phone);
-    return jsonSuccess(self);
+
+    const members = await prisma.member.findMany({
+      where: {
+        OR: [
+          ...(auth.session.memberId ? [{ id: auth.session.memberId }] : []),
+          { phoneNumber: auth.session.phone },
+        ],
+      },
+      include: { trainer: { select: { fullName: true } } },
+    });
+    return jsonSuccess(members.map((m) => mapMember(m, warningDays)));
   } catch (err) {
     return handleRouteError(err);
   }
@@ -42,48 +65,52 @@ export async function POST(req: NextRequest) {
       return jsonError("اطلاعات ورزشکار معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const created = await mutateDb((db) => {
-      const pkg = db.packages.find((p) => p.id === parsed.data.packageId);
-      if (!pkg) return { error: "پکیج انتخاب‌شده یافت نشد." as const };
+    const result = await prisma.$transaction(async (tx) => {
+      const duplicatePhone = await tx.member.findUnique({
+        where: { phoneNumber: parsed.data.phoneNumber },
+        select: { id: true },
+      });
+      if (duplicatePhone) {
+        return { error: "ورزشکاری با این شماره همراه قبلاً ثبت شده است.", status: 409 } as const;
+      }
+
+      const pkg = await tx.workoutPackage.findUnique({ where: { id: parsed.data.packageId } });
+      if (!pkg) return { error: "پکیج انتخاب‌شده یافت نشد.", status: 404 } as const;
 
       const trainer = parsed.data.trainerId
-        ? db.trainers.find((t) => t.id === parsed.data.trainerId)
-        : undefined;
+        ? await tx.trainer.findUnique({ where: { id: parsed.data.trainerId } })
+        : null;
 
       const today = todayIso();
       const totalDays = pkg.durationDays;
       const endDate = addDaysIso(today, totalDays);
-      const paidAmount = Math.min(parsed.data.paidAmount || 0, pkg.priceAmount);
-      const debtAmount = Math.max(0, pkg.priceAmount - paidAmount);
+      const initialPaid = Math.min(Math.max(0, parsed.data.paidAmount ?? 0), pkg.priceAmount);
       const packageName = buildPackageDisplayName(pkg.sportName, pkg.packageType, pkg.duration);
 
-      const newMember: Member = {
-        id: makeId("mem"),
-        fullName: parsed.data.fullName,
-        phoneNumber: parsed.data.phoneNumber,
-        nationalId: parsed.data.nationalId || undefined,
-        sportName: parsed.data.sportName,
-        packageId: pkg.id,
-        packageType: pkg.packageType,
-        packageName,
-        startDate: today,
-        endDate,
-        daysRemaining: totalDays,
-        totalDays,
-        status: "ACTIVE",
-        paidAmount,
-        debtAmount,
-        trainerId: trainer?.id,
-        trainerName: trainer?.fullName,
-        notes: parsed.data.notes,
-        createdAt: today,
-      };
-      db.members.unshift(newMember);
+      const newMember = await tx.member.create({
+        data: {
+          id: makeId("mem"),
+          fullName: parsed.data.fullName,
+          phoneNumber: parsed.data.phoneNumber,
+          nationalId: parsed.data.nationalId || null,
+          sportName: parsed.data.sportName,
+          packageId: pkg.id,
+          packageType: pkg.packageType,
+          packageName,
+          startDate: today,
+          endDate,
+          totalDays,
+          paidAmount: 0,
+          debtAmount: 0,
+          trainerId: trainer?.id || null,
+          notes: parsed.data.notes || null,
+          createdAt: today,
+        },
+        include: { trainer: { select: { fullName: true } } },
+      });
 
-      // ثبت خودکار فاکتور مالی هنگام ایجاد عضو
-      const payment: Payment = {
-        id: makeId("pay"),
-        invoiceNumber: generateInvoiceNumber(db),
+      // صدور اتمیک فاکتور با پشتیبانی کامل از پرداخت جزئی یا کامل
+      await createInvoiceTx(tx, {
         memberId: newMember.id,
         memberName: newMember.fullName,
         memberPhone: newMember.phoneNumber,
@@ -92,21 +119,30 @@ export async function POST(req: NextRequest) {
         category: "شهریه اشتراک",
         amount: pkg.priceAmount,
         discount: 0,
-        finalAmount: pkg.priceAmount,
+        initialPaidAmount: initialPaid,
         method: parsed.data.paymentMethod,
-        status: debtAmount === 0 ? "PAID" : "PENDING",
-        paidAt: debtAmount === 0 ? today : undefined,
-        dueDate: debtAmount === 0 ? today : addDaysIso(today, 7),
+        status: initialPaid >= pkg.priceAmount ? "PAID" : "PENDING",
+        dueDate: initialPaid >= pkg.priceAmount ? today : addDaysIso(today, 7),
         description: `ثبت‌نام اولیه — ${packageName}`,
-        createdAt: today,
-      };
-      db.payments.unshift(payment);
+        actorUserId: auth.session.userId,
+      });
 
-      return { member: newMember };
+      const refreshed = await tx.member.findUniqueOrThrow({
+        where: { id: newMember.id },
+        include: { trainer: { select: { fullName: true } } },
+      });
+      return { member: refreshed };
     });
 
-    if ("error" in created && created.error) return jsonError(created.error, 400);
-    return jsonSuccess(created.member, { status: 201, message: "ورزشکار جدید و فاکتور شهریه ثبت شد." });
+    if ("error" in result && result.error) {
+      return jsonError(result.error, result.status);
+    }
+
+    const settings = await repository.getSettings();
+    return jsonSuccess(mapMember(result.member, settings.autoReminderDays || 7), {
+      status: 201,
+      message: "ورزشکار جدید و فاکتور شهریه ثبت شد.",
+    });
   } catch (err) {
     return handleRouteError(err);
   }

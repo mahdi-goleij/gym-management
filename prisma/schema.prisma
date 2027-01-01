@@ -1,0 +1,321 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Counter {
+  key   String @id
+  value Int
+}
+
+model User {
+  id              String    @id
+  fullName        String
+  phone           String    @unique
+  role            String    // "manager" | "trainer" | "athlete"
+  passwordHash    String
+  avatarColor     String?
+  phoneVerifiedAt DateTime?
+  createdAt       String
+  updatedAt       DateTime  @updatedAt
+
+  trainer  Trainer?
+  member   Member?
+  sessions Session[]
+}
+
+model Session {
+  id        String    @id
+  tokenHash String    @unique
+  userId    String
+  role      String
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipAddress String?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model OtpChallenge {
+  id          String    @id
+  phone       String
+  codeHash    String
+  purpose     String    @default("login") // "login" | "register"
+  expiresAt   DateTime
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([phone, purpose])
+  @@index([expiresAt])
+}
+
+model Sport {
+  id        String  @id
+  name      String  @unique
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+}
+
+model PackageType {
+  id        String  @id
+  name      String  @unique
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+}
+
+model WorkoutPackage {
+  id            String  @id
+  title         String?
+  sportName     String
+  packageType   String
+  durationValue Int
+  durationUnit  String  // "روز" | "ماه" | "سال"
+  duration      String
+  durationDays  Int
+  priceAmount   Int
+  featuresJson  String  @default("[]")
+  active        Boolean @default(true)
+  createdAt     String
+
+  members  Member[]
+  payments Payment[]
+}
+
+model Trainer {
+  id                String  @id
+  userId            String? @unique
+  fullName          String
+  mobile            String  @unique
+  nationalId        String
+  specialty         String
+  contractType      String  // "درصدی" | "حقوق ثابت" | "جلسه‌ای"
+  commissionPercent Int     @default(0)
+  baseSalary        Int     @default(0)
+  bio               String?
+  experienceYears   Int?
+  status            String  @default("active") // "active" | "inactive"
+  joinDate          String
+
+  user     User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  members  Member[]
+  payouts  TrainerPayout[]
+  plans    WorkoutPlan[]
+  sessions TrainingSession[]
+}
+
+model Member {
+  id          String  @id
+  userId      String? @unique
+  fullName    String
+  phoneNumber String  @unique
+  nationalId  String?
+  sportName   String
+  packageId   String?
+  packageType String
+  packageName String
+  startDate   String
+  endDate     String
+  totalDays   Int
+  paidAmount  Int     @default(0)
+  debtAmount  Int     @default(0)
+  trainerId   String?
+  notes       String?
+  createdAt   String
+
+  user     User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  package  WorkoutPackage?   @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  trainer  Trainer?          @relation(fields: [trainerId], references: [id], onDelete: SetNull)
+  payments Payment[]
+  plans    WorkoutPlan[]
+  sessions TrainingSession[]
+  progress BodyProgress[]
+
+  @@index([trainerId])
+  @@index([packageId])
+}
+
+model Payment {
+  id             String  @id
+  invoiceNumber  String  @unique
+  idempotencyKey String? @unique
+
+  memberId    String?
+  memberName  String
+  memberPhone String?
+
+  packageId   String?
+  packageName String?
+
+  // Renewal metadata: applied at most once when status reaches PAID
+  renewalPackageId String?
+  renewalDays      Int?
+  renewalAppliedAt DateTime?
+
+  category    String
+  amount      Int
+  discount    Int    @default(0)
+  finalAmount Int
+  paidAmount  Int    @default(0)
+  method      String
+  status      String @default("PENDING") // PENDING | AWAITING_APPROVAL | PAID | OVERDUE | REFUNDED | CANCELLED
+
+  // Manual payment submission (athlete -> manager approval)
+  submittedTrackingCode String?   @unique
+  submittedMethod       String?
+  submittedPaidAt       String?
+  submittedNote         String?
+  submittedAt           DateTime?
+  submittedByUserId     String?
+  rejectionReason       String?
+  approvedByUserId      String?
+  approvedAt            DateTime?
+
+  paidAt      String?
+  dueDate     String
+  description String?
+  createdAt   String
+  updatedAt   DateTime @updatedAt
+
+  member       Member?              @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  package      WorkoutPackage?      @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  transactions PaymentTransaction[]
+
+  @@index([memberId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([createdAt])
+}
+
+model PaymentTransaction {
+  id           String   @id
+  paymentId    String
+  type         String   // CHARGE | PAYMENT | REFUND | ADJUSTMENT | REVERSAL
+  amount       Int
+  method       String
+  trackingCode String?
+  note         String?
+  actorUserId  String?
+  createdAt    DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model TrainerPayout {
+  id               String    @id
+  trainerId        String
+  trainerName      String
+  periodLabel      String
+  sessionsCount    Int       @default(0)
+  baseAmount       Int       @default(0)
+  commissionAmount Int       @default(0)
+  bonus            Int       @default(0)
+  totalAmount      Int
+  status           String    @default("PENDING") // PENDING | PAID
+  paidAt           String?
+  approvedByUserId String?
+  approvedAt       DateTime?
+  note             String?
+  createdAt        String
+
+  trainer Trainer @relation(fields: [trainerId], references: [id], onDelete: Restrict)
+
+  @@index([trainerId])
+  @@index([status])
+}
+
+model WorkoutPlan {
+  id             String  @id
+  title          String
+  goal           String
+  trainerId      String
+  trainerName    String
+  memberId       String
+  memberName     String
+  level          String
+  durationWeeks  Int     @default(4)
+  exercisesJson  String  @default("[]")
+  nutritionNotes String?
+  active         Boolean @default(true)
+  createdAt      String
+  updatedAt      String
+
+  trainer Trainer @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  member  Member  @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([trainerId])
+  @@index([memberId])
+}
+
+model TrainingSession {
+  id              String  @id
+  title           String
+  trainerId       String
+  trainerName     String
+  memberId        String?
+  memberName      String?
+  date            String
+  startTime       String
+  durationMinutes Int     @default(60)
+  room            String?
+  status          String  @default("SCHEDULED") // SCHEDULED | COMPLETED | CANCELLED
+  notes           String?
+  createdAt       String
+
+  trainer Trainer @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  member  Member? @relation(fields: [memberId], references: [id], onDelete: SetNull)
+
+  @@index([trainerId])
+  @@index([memberId])
+  @@index([date])
+}
+
+model BodyProgress {
+  id             String @id
+  memberId       String
+  date           String
+  weightKg       Float
+  bodyFatPercent Float?
+  chestCm        Float?
+  waistCm        Float?
+  armCm          Float?
+  notes          String?
+  createdAt      String
+
+  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([memberId])
+  @@index([date])
+}
+
+model ClubSettings {
+  id               String  @id @default("default")
+  name             String
+  branchName       String
+  phone            String
+  address          String
+  instagram        String?
+  workingHours     String
+  currencyLabel    String  @default("تومان")
+  autoReminderDays Int     @default(7)
+  buffet           Boolean @default(true)
+  lockers          Boolean @default(true)
+  smsReminders     Boolean @default(true)
+  privateCoach     Boolean @default(true)
+  onlinePayment    Boolean @default(false)
+  updatedAt        String
+}

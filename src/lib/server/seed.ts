@@ -11,7 +11,7 @@ import type {
   WorkoutPackage,
   WorkoutPlan,
 } from "@/types";
-import { hashPassword } from "./password";
+import { hashPasswordSync } from "./password";
 import { addDaysIso, getRelativeJalaliMonthLabel, todayIso } from "@/lib/utils/date";
 
 export interface DatabaseSchema {
@@ -21,7 +21,7 @@ export interface DatabaseSchema {
   packages: WorkoutPackage[];
   trainers: Trainer[];
   members: Member[];
-  payments: Payment[];
+  payments: Omit<Payment, "paidAmount" | "remainingAmount">[];
   payouts: TrainerPayout[];
   plans: WorkoutPlan[];
   sessions: TrainingSession[];
@@ -37,7 +37,7 @@ function daysAgoIso(days: number): string {
 
 export function createSeedDatabase(): DatabaseSchema {
   const today = todayIso();
-  const demoPass = hashPassword("123456");
+  const demoPass = hashPasswordSync("123456");
 
   const sports: SportOrTypeItem[] = [
     { id: "sp-1", name: "بدنسازی", active: true },
@@ -324,7 +324,7 @@ export function createSeedDatabase(): DatabaseSchema {
     },
   ];
 
-  const payments: Payment[] = [
+  const payments: Omit<Payment, "paidAmount" | "remainingAmount">[] = [
     {
       id: "pay-1",
       invoiceNumber: "INV-1405-1001",

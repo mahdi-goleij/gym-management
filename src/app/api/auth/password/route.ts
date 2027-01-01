@@ -1,6 +1,11 @@
 import { NextRequest } from "next/server";
-import { requireRole } from "@/lib/server/auth";
-import { mutateDb } from "@/lib/server/db";
+import {
+  attachSessionCookie,
+  createDbSession,
+  requireRole,
+  revokeAllUserSessions,
+} from "@/lib/server/auth";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
 import { hashPassword, verifyPassword } from "@/lib/server/password";
 import { changePasswordSchema } from "@/lib/validators";
@@ -16,22 +21,45 @@ export async function POST(req: NextRequest) {
       return jsonError("اطلاعات رمز عبور معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const result = await mutateDb((db) => {
-      const user = db.users.find((u) => u.id === auth.session.userId);
-      if (!user) return "NOT_FOUND" as const;
-      if (!verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
-        return "INVALID_CURRENT" as const;
-      }
-      user.passwordHash = hashPassword(parsed.data.newPassword);
-      return "OK" as const;
+    const user = await prisma.user.findUnique({
+      where: { id: auth.session.userId },
+      include: {
+        trainer: { select: { id: true } },
+        member: { select: { id: true } },
+      },
     });
+    if (!user) return jsonError("کاربر یافت نشد.", 404);
 
-    if (result === "NOT_FOUND") return jsonError("کاربر یافت نشد.", 404);
-    if (result === "INVALID_CURRENT") {
+    if (!(await verifyPassword(parsed.data.currentPassword, user.passwordHash))) {
       return jsonError("رمز عبور فعلی اشتباه است.", 400, { currentPassword: "رمز عبور فعلی اشتباه است." });
     }
 
-    return jsonSuccess({ changed: true }, { message: "رمز عبور با موفقیت تغییر یافت." });
+    const newHash = await hashPassword(parsed.data.newPassword);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: newHash },
+    });
+
+    // Revoke all previous sessions (including other devices) and issue a fresh session
+    await revokeAllUserSessions(user.id);
+    const { token } = await createDbSession(
+      {
+        id: user.id,
+        role: user.role,
+        phone: user.phone,
+        fullName: user.fullName,
+        trainerId: user.trainer?.id,
+        memberId: user.member?.id,
+      },
+      req
+    );
+
+    const res = jsonSuccess(
+      { changed: true },
+      { message: "رمز عبور با موفقیت تغییر یافت و سایر نشست‌های فعال مسدود شدند." }
+    );
+    attachSessionCookie(res, token);
+    return res;
   } catch (err) {
     return handleRouteError(err);
   }

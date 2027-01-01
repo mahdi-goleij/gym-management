@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useApiQuery, useDebounce, usePagination } from "@/hooks";
 import { apiClient, ApiClientError } from "@/lib/api/client";
-import { APP_ROUTES, SUBSCRIPTION_STATUS_META } from "@/lib/constants";
+import { APP_ROUTES, PAYMENT_METHODS, SUBSCRIPTION_STATUS_META } from "@/lib/constants";
 import { formatCurrency, formatJalaliDate, formatNumberFa, normalizeForSearch } from "@/lib/utils";
 import {
   Avatar,
@@ -30,7 +30,7 @@ import {
   Pagination,
   useToast,
 } from "@/components/ui";
-import type { Member, WorkoutPackage } from "@/types";
+import type { Member, PaymentMethod, WorkoutPackage } from "@/types";
 
 export default function MembersPage() {
   const router = useRouter();
@@ -43,6 +43,8 @@ export default function MembersPage() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [packageFilter, setPackageFilter] = useState("ALL");
   const [selectedMember, setSelectedMember] = useState<Member | null>(null);
+  const [renewMethod, setRenewMethod] = useState<PaymentMethod>("کارت‌خوان");
+  const [renewMarkPaid, setRenewMarkPaid] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<Member | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
@@ -65,17 +67,24 @@ export default function MembersPage() {
   const pagination = usePagination(filtered, 6);
 
   const handleRenew = async (member: Member) => {
+    const pkg = packages.find((p) => p.id === member.packageId);
+    if (!pkg) {
+      toast.error("پکیج فعلی ورزشکار یافت نشد؛ ابتدا از صفحه ویرایش یک پکیج انتخاب کنید.");
+      return;
+    }
+
     setIsBusy(true);
     try {
-      const pkg = packages.find((p) => p.id === member.packageId);
       await apiClient.post(`/api/members/${member.id}/renew`, {
-        packageId: pkg?.id,
-        addedDays: pkg?.durationDays || 30,
-        amount: pkg?.priceAmount || 1800000,
-        method: "کارت‌خوان",
-        markPaid: true,
+        packageId: pkg.id,
+        method: renewMethod,
+        markPaid: renewMarkPaid,
       });
-      toast.success(`اشتراک ${member.fullName} تمدید و فاکتور مالی ثبت شد.`);
+      toast.success(
+        renewMarkPaid
+          ? `اشتراک ${member.fullName} تمدید و فاکتور تسویه‌شده ثبت شد.`
+          : `فاکتور تمدید ${member.fullName} به‌صورت معلق صادر شد.`
+      );
       setSelectedMember(null);
       await membersQuery.refetch();
     } catch (err) {
@@ -257,7 +266,7 @@ export default function MembersPage() {
             <>
               <Button variant="secondary" onClick={() => setSelectedMember(null)}>بستن</Button>
               <Button isLoading={isBusy} onClick={() => handleRenew(selectedMember)} leftIcon={<RefreshCw className="w-4 h-4" />}>
-                تمدید سریع اشتراک
+                {renewMarkPaid ? "تمدید و ثبت تسویه" : "صدور فاکتور تمدید"}
               </Button>
             </>
           )
@@ -290,6 +299,32 @@ export default function MembersPage() {
                 )}
               </div>
             </div>
+
+            <div className="pt-3 border-t border-border/70 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="space-y-1">
+                <label className="font-bold text-text-subtle block">روش پرداخت تمدید</label>
+                <select
+                  value={renewMethod}
+                  onChange={(e) => setRenewMethod(e.target.value as PaymentMethod)}
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-text-body outline-none focus:border-primary"
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-text-subtle block">وضعیت پرداخت</label>
+                <select
+                  value={renewMarkPaid ? "PAID" : "PENDING"}
+                  onChange={(e) => setRenewMarkPaid(e.target.value === "PAID")}
+                  className="w-full bg-background border border-border rounded-xl px-3 py-2 text-text-body outline-none focus:border-primary"
+                >
+                  <option value="PAID">دریافت‌شده (تسویه فوری)</option>
+                  <option value="PENDING">صدور فاکتور در انتظار پرداخت</option>
+                </select>
+              </div>
+            </div>
           </div>
         )}
       </Modal>
@@ -299,7 +334,7 @@ export default function MembersPage() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={handleDelete}
         isLoading={isBusy}
-        description={`آیا از حذف ورزشکار «${deleteTarget?.fullName}» مطمئن هستید؟`}
+        description={`آیا از حذف ورزشکار «${deleteTarget?.fullName}» مطمئن هستید؟ (سوابق فاکتورهای مالی حفظ می‌شوند)`}
       />
     </div>
   );

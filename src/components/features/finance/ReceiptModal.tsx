@@ -1,9 +1,9 @@
 "use client";
 
 import React from "react";
-import { Printer, Dumbbell } from "lucide-react";
+import { Printer, Dumbbell, History } from "lucide-react";
 import { Modal, Button, Badge } from "@/components/ui";
-import { PAYMENT_STATUS_META } from "@/lib/constants";
+import { PAYMENT_STATUS_META, PAYMENT_TX_TYPE_META } from "@/lib/constants";
 import { formatCurrency, formatJalaliDate } from "@/lib/utils";
 import type { Payment } from "@/types";
 
@@ -21,7 +21,7 @@ export function ReceiptModal({
     <Modal
       isOpen={Boolean(payment)}
       onClose={onClose}
-      title={`رسید فاکتور ${payment.invoiceNumber}`}
+      title={`رسید و جزئیات فاکتور ${payment.invoiceNumber}`}
       subtitle="قابل چاپ و ذخیره به‌صورت PDF"
       size="md"
       footer={
@@ -47,7 +47,7 @@ export function ReceiptModal({
             </div>
             <div>
               <span className="block text-sm font-black text-primary">باشگاه ورزشی مانا</span>
-              <span className="block text-[11px] text-text-subtle">رسید رسمی پرداخت</span>
+              <span className="block text-[11px] text-text-subtle">رسید رسمی مالی</span>
             </div>
           </div>
           <Badge variant={meta.variant}>{meta.label}</Badge>
@@ -75,12 +75,25 @@ export function ReceiptModal({
             <span className="font-bold text-text-body">{payment.category}</span>
           </div>
           <div className="space-y-1">
-            <span className="text-text-subtle block">تاریخ پرداخت:</span>
+            <span className="text-text-subtle block">تاریخ تسویه:</span>
             <span className="font-bold text-text-body">
-              {payment.paidAt ? formatJalaliDate(payment.paidAt) : "پرداخت نشده"}
+              {payment.paidAt ? formatJalaliDate(payment.paidAt) : "تسویه نشده"}
             </span>
           </div>
+          {payment.submittedTrackingCode && (
+            <div className="space-y-1 col-span-2">
+              <span className="text-text-subtle block">کد پیگیری ثبت‌شده:</span>
+              <span className="font-mono font-bold text-accent-cyan">{payment.submittedTrackingCode}</span>
+            </div>
+          )}
         </div>
+
+        {payment.rejectionReason && (
+          <div className="text-xs p-3 rounded-xl bg-danger/10 border border-danger/30 text-danger font-semibold">
+            {payment.status === "REFUNDED" ? "دلیل استرداد: " : payment.status === "CANCELLED" ? "دلیل لغو: " : "دلیل رد درخواست قبلی: "}
+            {payment.rejectionReason}
+          </div>
+        )}
 
         {payment.description && (
           <div className="text-xs p-3 rounded-xl bg-surface border border-border/60">
@@ -100,11 +113,50 @@ export function ReceiptModal({
               <span className="font-mono">- {formatCurrency(payment.discount)}</span>
             </div>
           )}
+          <div className="flex justify-between text-xs text-success">
+            <span>پرداخت‌شده</span>
+            <span className="font-mono">{formatCurrency(payment.paidAmount)}</span>
+          </div>
           <div className="flex justify-between text-base font-black text-primary pt-2 border-t border-border/60">
-            <span>مبلغ قابل پرداخت</span>
-            <span className="font-mono">{formatCurrency(payment.finalAmount)}</span>
+            <span>{payment.remainingAmount > 0 ? "مانده قابل پرداخت" : "مبلغ نهایی"}</span>
+            <span className="font-mono">
+              {formatCurrency(payment.remainingAmount > 0 ? payment.remainingAmount : payment.finalAmount)}
+            </span>
           </div>
         </div>
+
+        {payment.transactions && payment.transactions.length > 0 && (
+          <div className="border-t border-border pt-4 space-y-2.5 no-print">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-text-subtle">
+              <History className="w-3.5 h-3.5" />
+              تاریخچه دفتر کل تراکنش‌ها (Ledger)
+            </div>
+            <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              {payment.transactions.map((tx) => {
+                const txMeta = PAYMENT_TX_TYPE_META[tx.type];
+                return (
+                  <div
+                    key={tx.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-surface border border-border/50 text-[11px]"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant={txMeta.variant}>{txMeta.label}</Badge>
+                        {tx.trackingCode && (
+                          <span className="font-mono text-accent-cyan">{tx.trackingCode}</span>
+                        )}
+                      </div>
+                      {tx.note && <p className="text-text-subtle truncate">{tx.note}</p>}
+                    </div>
+                    <span className="font-mono font-bold text-text-body whitespace-nowrap">
+                      {formatCurrency(tx.amount)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

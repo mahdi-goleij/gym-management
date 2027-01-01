@@ -1,28 +1,37 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb, readDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { generateInvoiceNumber, makeId } from "@/lib/server/repository";
+import { createInvoiceTx, syncOverdueInvoices } from "@/lib/server/finance";
+import { mapPayment } from "@/lib/server/mappers";
 import { paymentFormSchema } from "@/lib/validators";
-import { todayIso } from "@/lib/utils";
-import type { Payment } from "@/types";
 
 export async function GET() {
   try {
     const auth = await requireRole(["manager", "athlete"]);
     if (auth.errorResponse) return auth.errorResponse;
 
-    const db = await readDb();
-    const payments = [...db.payments].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    await syncOverdueInvoices();
 
     if (auth.session.role === "athlete") {
-      const user = db.users.find((u) => u.id === auth.session.userId);
-      return jsonSuccess(
-        payments.filter((p) => p.memberId === user?.memberId || p.memberPhone === auth.session.phone)
-      );
+      const payments = await prisma.payment.findMany({
+        where: {
+          OR: [
+            ...(auth.session.memberId ? [{ memberId: auth.session.memberId }] : []),
+            { memberPhone: auth.session.phone },
+          ],
+        },
+        include: { transactions: { orderBy: { createdAt: "asc" } } },
+        orderBy: [{ createdAt: "desc" }, { invoiceNumber: "desc" }],
+      });
+      return jsonSuccess(payments.map(mapPayment));
     }
 
-    return jsonSuccess(payments);
+    const payments = await prisma.payment.findMany({
+      include: { transactions: { orderBy: { createdAt: "asc" } } },
+      orderBy: [{ createdAt: "desc" }, { invoiceNumber: "desc" }],
+    });
+    return jsonSuccess(payments.map(mapPayment));
   } catch (err) {
     return handleRouteError(err);
   }
@@ -39,44 +48,38 @@ export async function POST(req: NextRequest) {
       return jsonError("اطلاعات فاکتور معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const payment = await mutateDb((db) => {
-      const today = todayIso();
-      const member = parsed.data.memberId
-        ? db.members.find((m) => m.id === parsed.data.memberId)
-        : undefined;
-      const finalAmount = Math.max(0, parsed.data.amount - (parsed.data.discount || 0));
+    const idempotencyKey =
+      parsed.data.idempotencyKey || req.headers.get("x-idempotency-key")?.trim() || undefined;
 
-      const newPayment: Payment = {
-        id: makeId("pay"),
-        invoiceNumber: generateInvoiceNumber(db),
+    const result = await prisma.$transaction(async (tx) => {
+      const member = parsed.data.memberId
+        ? await tx.member.findUnique({ where: { id: parsed.data.memberId } })
+        : null;
+
+      return createInvoiceTx(tx, {
         memberId: member?.id,
         memberName: member?.fullName || parsed.data.memberName,
         memberPhone: member?.phoneNumber || parsed.data.memberPhone,
         category: parsed.data.category,
         amount: parsed.data.amount,
-        discount: parsed.data.discount || 0,
-        finalAmount,
+        discount: parsed.data.discount,
+        initialPaidAmount: parsed.data.initialPaidAmount,
         method: parsed.data.method,
         status: parsed.data.status,
-        paidAt: parsed.data.status === "PAID" ? today : undefined,
         dueDate: parsed.data.dueDate,
         description: parsed.data.description,
-        createdAt: today,
-      };
-      db.payments.unshift(newPayment);
-
-      if (member) {
-        if (newPayment.status === "PAID") {
-          member.paidAmount += finalAmount;
-        } else if (newPayment.status === "PENDING" || newPayment.status === "OVERDUE") {
-          member.debtAmount += finalAmount;
-        }
-      }
-
-      return newPayment;
+        trackingCode: parsed.data.trackingCode || undefined,
+        idempotencyKey,
+        actorUserId: auth.session.userId,
+      });
     });
 
-    return jsonSuccess(payment, { status: 201, message: "فاکتور جدید با موفقیت ثبت شد." });
+    return jsonSuccess(mapPayment(result.payment), {
+      status: result.duplicate ? 200 : 201,
+      message: result.duplicate
+        ? "این فاکتور قبلاً با همین شناسه ثبت شده بود."
+        : "فاکتور جدید با موفقیت ثبت شد.",
+    });
   } catch (err) {
     return handleRouteError(err);
   }

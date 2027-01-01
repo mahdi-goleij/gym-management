@@ -1,36 +1,64 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# باشگاه مانا — سامانه مدیریت باشگاه
 
-## Getting Started
+اپلیکیشن مدیریت باشگاه ورزشی با سه پنل **مدیر**، **مربی** و **ورزشکار**، پیاده‌سازی‌شده با Next.js 16، TypeScript، Tailwind CSS و Prisma (SQLite).
 
-First, run the development server:
+## بخش‌های اصلی
+
+- **پنل مدیر:** مدیریت اعضا، مربیان، رشته‌ها و پکیج‌ها، امور مالی (فاکتورها، پرداخت جزئی، تایید/رد رسید، استرداد و تسویه مربیان)، تنظیمات باشگاه و خروجی CSV.
+- **پنل مربی:** مشاهده شاگردان اختصاصی، طراحی برنامه تمرینی و غذایی، زمان‌بندی جلسات و گزارش درآمد.
+- **پنل ورزشکار:** وضعیت اشتراک، درخواست تمدید پکیج، ارسال کد پیگیری پرداخت، مشاهده برنامه تمرینی، ثبت روند وزن/سایز و چاپ رسید.
+
+## اجرا روی سیستم لوکال
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+برای تولید `SESSION_SECRET`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+راه‌اندازی دیتابیس و اجرای پروژه:
 
-## Learn More
+```bash
+npx prisma generate
+npx prisma migrate dev
+npm run db:seed
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+اگر فایل `data/db.json` وجود داشته باشد، هنگام اجرای `db:seed` داده‌ها از آن خوانده می‌شوند.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## متغیرهای محیطی
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+نمونه کامل در `.env.example` قرار دارد:
 
-## Deploy on Vercel
+- `DATABASE_URL` — آدرس فایل SQLite (در `prisma/schema.prisma` قابل تغییر به PostgreSQL)
+- `SESSION_SECRET` — کلید امضای سشن (در محیط تولید اجباری)
+- `COOKIE_SECURE` — روی HTTPS برابر `true` بگذارید
+- `ENABLE_DEMO_MODE` — با `true` شدن، دکمه‌های ورود سریع در صفحه لاگین نمایش داده می‌شوند
+- `SMS_PROVIDER` — فعلاً روی `console` تنظیم شده که کد OTP را در ترمینال چاپ می‌کند
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## دستورات پرکاربرد
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm run dev        # اجرای سرور توسعه
+npm run build      # بیلد تولید
+npm run lint       # بررسی ESLint
+npm run db:studio  # باز کردن Prisma Studio
+```
+
+تست سریع منطق پرداخت و احراز هویت:
+
+```bash
+npx tsx scripts/verify-payments-and-auth.ts
+```
+
+## اکانت‌های تستی (بعد از seed)
+
+- مدیر: `09120000001` / `123456`
+- مربی: `09120000002` / `123456`
+- ورزشکار: `09120000003` / `123456`

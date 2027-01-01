@@ -12,10 +12,14 @@ import {
   Download,
   Printer,
   Search,
-  Trash2,
   Receipt,
   AlertTriangle,
   Users,
+  ShieldCheck,
+  XCircle,
+  Banknote,
+  RotateCcw,
+  Ban,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -57,7 +61,6 @@ import {
   Badge,
   Button,
   Card,
-  ConfirmDialog,
   EmptyState,
   Modal,
   PageHeader,
@@ -73,7 +76,7 @@ import type {
   FinanceSummary,
   Member,
   Payment,
-  PaymentStatus,
+  PaymentMethod,
   Trainer,
   TrainerPayout,
 } from "@/types";
@@ -82,15 +85,30 @@ const PIE_COLORS = ["#b4fe6e", "#39ff88", "#38bdf8", "#ffd166", "#ff6b6b", "#a78
 
 export default function ManagerFinancePage() {
   const toast = useToast();
-  const [activeTab, setActiveTab] = useState<"transactions" | "debtors" | "payouts">("transactions");
+  const [activeTab, setActiveTab] = useState<"approvals" | "transactions" | "debtors" | "payouts">("transactions");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search, 200);
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
 
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Payment | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
+
+  // Action modals
+  const [rejectTarget, setRejectTarget] = useState<Payment | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+
+  const [recordTarget, setRecordTarget] = useState<Payment | null>(null);
+  const [recordAmount, setRecordAmount] = useState("");
+  const [recordMethod, setRecordMethod] = useState<PaymentMethod>("کارت‌خوان");
+  const [recordTracking, setRecordTracking] = useState("");
+  const [recordNote, setRecordNote] = useState("");
+
+  const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
+  const [refundReason, setRefundReason] = useState("");
+
+  const [cancelTarget, setCancelTarget] = useState<Payment | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
 
   const paymentModal = useDisclosure();
   const payoutModal = useDisclosure();
@@ -145,6 +163,11 @@ export default function ManagerFinancePage() {
   const members = useMemo(() => membersQuery.data || [], [membersQuery.data]);
   const trainers = useMemo(() => trainersQuery.data || [], [trainersQuery.data]);
 
+  const awaitingApprovalPayments = useMemo(
+    () => payments.filter((p) => p.status === "AWAITING_APPROVAL"),
+    [payments]
+  );
+
   const filteredPayments = useMemo(() => {
     const q = normalizeForSearch(debouncedSearch);
     return payments.filter((p) => {
@@ -152,6 +175,7 @@ export default function ManagerFinancePage() {
         !q ||
         normalizeForSearch(p.memberName).includes(q) ||
         normalizeForSearch(p.invoiceNumber).includes(q) ||
+        normalizeForSearch(p.submittedTrackingCode).includes(q) ||
         normalizeForSearch(p.description).includes(q);
       const matchesStatus = statusFilter === "ALL" || p.status === statusFilter;
       const matchesCat = categoryFilter === "ALL" || p.category === categoryFilter;
@@ -170,7 +194,15 @@ export default function ManagerFinancePage() {
     try {
       await apiClient.post("/api/finance/payments", values);
       toast.success("فاکتور جدید با موفقیت ثبت شد.");
-      paymentForm.reset({ ...paymentForm.getValues(), memberId: "", memberName: "", description: "", discount: 0 });
+      paymentForm.reset({
+        ...paymentForm.getValues(),
+        memberId: "",
+        memberName: "",
+        memberPhone: "",
+        description: "",
+        discount: 0,
+        initialPaidAmount: undefined,
+      });
       paymentModal.close();
       await refetchAll();
     } catch (err) {
@@ -190,13 +222,113 @@ export default function ManagerFinancePage() {
     }
   };
 
-  const handleChangePaymentStatus = async (payment: Payment, status: PaymentStatus) => {
+  const handleApprovePayment = async (payment: Payment) => {
+    setIsBusy(true);
     try {
-      await apiClient.patch(`/api/finance/payments/${payment.id}`, { status });
-      toast.success(`وضعیت فاکتور ${payment.invoiceNumber} به‌روزرسانی شد.`);
+      await apiClient.post(`/api/finance/payments/${payment.id}/approve`, {});
+      toast.success(`فاکتور ${payment.invoiceNumber} تایید و تسویه شد.`);
       await refetchAll();
     } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : "خطا در تغییر وضعیت.");
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در تایید فاکتور.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRejectPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget || rejectReason.trim().length < 3) {
+      toast.error("لطفاً دلیل رد درخواست را بنویسید.");
+      return;
+    }
+    setIsBusy(true);
+    try {
+      await apiClient.post(`/api/finance/payments/${rejectTarget.id}/reject`, {
+        reason: rejectReason.trim(),
+      });
+      toast.success(`درخواست پرداخت ${rejectTarget.invoiceNumber} رد شد.`);
+      setRejectTarget(null);
+      setRejectReason("");
+      await refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در رد درخواست.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const openRecordModal = (payment: Payment) => {
+    setRecordTarget(payment);
+    setRecordAmount(String(payment.remainingAmount));
+    setRecordMethod(payment.submittedMethod || payment.method || "کارت‌خوان");
+    setRecordTracking(payment.submittedTrackingCode || "");
+    setRecordNote("");
+  };
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recordTarget) return;
+    const numericAmount = Number(recordAmount);
+    if (!Number.isInteger(numericAmount) || numericAmount < 1000) {
+      toast.error("مبلغ دریافتی باید عدد صحیح و حداقل ۱,۰۰۰ تومان باشد.");
+      return;
+    }
+    setIsBusy(true);
+    try {
+      await apiClient.post(`/api/finance/payments/${recordTarget.id}/record-payment`, {
+        amount: numericAmount,
+        method: recordMethod,
+        trackingCode: recordTracking.trim() || undefined,
+        note: recordNote.trim() || undefined,
+      });
+      toast.success("پرداخت با موفقیت در دفتر کل ثبت شد.");
+      setRecordTarget(null);
+      await refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در ثبت پرداخت.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleRefundPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundTarget || refundReason.trim().length < 3) {
+      toast.error("دلیل استرداد وجه الزامی است.");
+      return;
+    }
+    setIsBusy(true);
+    try {
+      await apiClient.post(`/api/finance/payments/${refundTarget.id}/refund`, {
+        reason: refundReason.trim(),
+      });
+      toast.success(`فاکتور ${refundTarget.invoiceNumber} استرداد شد.`);
+      setRefundTarget(null);
+      setRefundReason("");
+      await refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در استرداد وجه.");
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCancelPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTarget) return;
+    setIsBusy(true);
+    try {
+      await apiClient.post(`/api/finance/payments/${cancelTarget.id}/cancel`, {
+        reason: cancelReason.trim() || undefined,
+      });
+      toast.success(`فاکتور ${cancelTarget.invoiceNumber} لغو شد.`);
+      setCancelTarget(null);
+      setCancelReason("");
+      await refetchAll();
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در لغو فاکتور.");
+    } finally {
+      setIsBusy(false);
     }
   };
 
@@ -212,25 +344,10 @@ export default function ManagerFinancePage() {
     }
   };
 
-  const handleDeletePayment = async () => {
-    if (!deleteTarget) return;
-    setIsDeleting(true);
-    try {
-      await apiClient.delete(`/api/finance/payments/${deleteTarget.id}`);
-      toast.success("فاکتور حذف شد.");
-      setDeleteTarget(null);
-      await refetchAll();
-    } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : "خطا در حذف فاکتور.");
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
   const handleExportCsv = () => {
     downloadCsv(
       `mana-finance-${todayIso()}.csv`,
-      ["شماره فاکتور", "پرداخت‌کننده", "دسته‌بندی", "مبلغ کل", "تخفیف", "مبلغ نهایی", "روش", "وضعیت", "تاریخ"],
+      ["شماره فاکتور", "پرداخت‌کننده", "دسته‌بندی", "مبلغ کل", "تخفیف", "مبلغ نهایی", "پرداخت‌شده", "مانده", "روش", "کد پیگیری", "وضعیت", "تاریخ"],
       filteredPayments.map((p) => [
         p.invoiceNumber,
         p.memberName,
@@ -238,7 +355,10 @@ export default function ManagerFinancePage() {
         p.amount,
         p.discount,
         p.finalAmount,
+        p.paidAmount,
+        p.remainingAmount,
         p.method,
+        p.submittedTrackingCode || "",
         PAYMENT_STATUS_META[p.status].label,
         formatJalaliDate(p.createdAt),
       ])
@@ -253,7 +373,7 @@ export default function ManagerFinancePage() {
     <div className="space-y-6">
       <PageHeader
         title="امور مالی، شهریه‌ها و تسویه مربیان"
-        description="مدیریت کامل فاکتورها، مطالبات معوق، پورسانت مربیان و گزارش‌گیری درآمد"
+        description="دفتر کل تراکنش‌ها (Ledger)، تایید پرداخت‌های دستی ورزشکاران، ثبت پرداخت جزئی و مدیریت تسویه مربیان"
         actions={
           <>
             <Button variant="secondary" onClick={handleExportCsv} leftIcon={<Download className="w-4 h-4" />}>
@@ -293,7 +413,7 @@ export default function ManagerFinancePage() {
             <StatCard
               label="مطالبات و پرداخت‌نشده"
               value={formatCurrency(summary.pendingAmount)}
-              subtext={`${formatNumberFa(summary.overdueCount)} فاکتور سررسید گذشته`}
+              subtext={`${formatNumberFa(summary.overdueCount)} معوق • ${formatNumberFa(summary.awaitingApprovalCount)} در انتظار تایید`}
               icon={<Clock className="w-6 h-6" />}
               accent="warning"
             />
@@ -411,11 +531,109 @@ export default function ManagerFinancePage() {
         activeTab={activeTab}
         onChange={setActiveTab}
         items={[
-          { id: "transactions", label: "همه تراکنش‌ها و فاکتورها", icon: <Receipt className="w-4 h-4" />, badge: formatNumberFa(payments.length) },
-          { id: "debtors", label: "بدهکاران و معوقه‌ها", icon: <AlertTriangle className="w-4 h-4" />, badge: formatNumberFa(debtorPayments.length) },
-          { id: "payouts", label: "تسویه‌حساب مربیان", icon: <Wallet className="w-4 h-4" />, badge: formatNumberFa(payouts.length) },
+          {
+            id: "approvals",
+            label: "در انتظار تایید",
+            icon: <ShieldCheck className="w-4 h-4" />,
+            badge: formatNumberFa(awaitingApprovalPayments.length),
+          },
+          {
+            id: "transactions",
+            label: "همه فاکتورها",
+            icon: <Receipt className="w-4 h-4" />,
+            badge: formatNumberFa(payments.length),
+          },
+          {
+            id: "debtors",
+            label: "بدهکاران و معوقه‌ها",
+            icon: <AlertTriangle className="w-4 h-4" />,
+            badge: formatNumberFa(debtorPayments.length),
+          },
+          {
+            id: "payouts",
+            label: "تسویه‌حساب مربیان",
+            icon: <Wallet className="w-4 h-4" />,
+            badge: formatNumberFa(payouts.length),
+          },
         ]}
       />
+
+      {activeTab === "approvals" && (
+        <Card>
+          {awaitingApprovalPayments.length === 0 ? (
+            <EmptyState
+              title="درخواست پرداختی در انتظار تایید نیست"
+              description="تمام رسیدها و کدهای پیگیری ارسالی ورزشکاران بررسی شده‌اند."
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {awaitingApprovalPayments.map((p) => (
+                <div
+                  key={p.id}
+                  className="p-5 rounded-2xl bg-background border border-info/40 flex flex-col gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="font-black text-text-body">{p.memberName}</h4>
+                      <span className="text-xs text-text-subtle font-mono">{p.invoiceNumber}</span>
+                    </div>
+                    <Badge variant="info">در انتظار تایید</Badge>
+                  </div>
+                  <p className="text-xs text-text-subtle">{p.description || p.category}</p>
+                  <div className="p-3 rounded-xl bg-surface border border-border/60 text-xs space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-text-subtle">کد پیگیری:</span>
+                      <span className="font-mono font-bold text-accent-cyan">{p.submittedTrackingCode || "-"}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-text-subtle">روش اعلام‌شده:</span>
+                      <span className="font-bold text-text-body">{p.submittedMethod || p.method}</span>
+                    </div>
+                    {p.submittedPaidAt && (
+                      <div className="flex justify-between">
+                        <span className="text-text-subtle">تاریخ اعلام‌شده:</span>
+                        <span className="font-bold text-text-body">{formatJalaliDate(p.submittedPaidAt)}</span>
+                      </div>
+                    )}
+                    {p.submittedNote && <p className="text-text-muted pt-1 border-t border-border/50">{p.submittedNote}</p>}
+                  </div>
+                  <div className="flex items-center justify-between pt-3 border-t border-border/60">
+                    <span className="text-base font-black text-primary">
+                      {formatCurrency(p.remainingAmount)}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => setReceiptPayment(p)}>
+                        جزئیات
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setRejectTarget(p);
+                          setRejectReason("");
+                        }}
+                        leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                      >
+                        رد
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        isLoading={isBusy}
+                        onClick={() => handleApprovePayment(p)}
+                        leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                      >
+                        تایید نهایی
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       {activeTab === "transactions" && (
         <Card>
@@ -428,7 +646,7 @@ export default function ManagerFinancePage() {
                   setSearch(e.target.value);
                   pagination.resetPage();
                 }}
-                placeholder="جستجوی نام، شماره فاکتور یا توضیحات..."
+                placeholder="جستجوی نام، شماره فاکتور یا کد پیگیری..."
                 className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 pl-10 text-sm text-text-body placeholder:text-text-subtle/50 outline-none focus:border-primary"
               />
               <Search className="w-4 h-4 text-text-subtle absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -442,10 +660,12 @@ export default function ManagerFinancePage() {
               className="bg-background border border-border rounded-2xl px-3 py-2.5 text-xs font-bold text-primary outline-none cursor-pointer"
             >
               <option value="ALL">همه وضعیت‌ها</option>
+              <option value="AWAITING_APPROVAL">در انتظار تایید مدیر</option>
               <option value="PAID">پرداخت‌شده</option>
               <option value="PENDING">در انتظار پرداخت</option>
               <option value="OVERDUE">معوق</option>
-              <option value="REFUNDED">بازگشت‌داده‌شده</option>
+              <option value="REFUNDED">استردادشده</option>
+              <option value="CANCELLED">لغوشده</option>
             </select>
             <select
               value={categoryFilter}
@@ -463,14 +683,14 @@ export default function ManagerFinancePage() {
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-border/60">
-            <table className="w-full text-right border-collapse min-w-[820px]">
+            <table className="w-full text-right border-collapse min-w-[900px]">
               <thead>
                 <tr className="bg-background/70 border-b border-border text-xs text-text-subtle">
                   <th className="py-3.5 px-4 font-bold">فاکتور</th>
                   <th className="py-3.5 px-4 font-bold">پرداخت‌کننده</th>
                   <th className="py-3.5 px-4 font-bold">دسته</th>
-                  <th className="py-3.5 px-4 font-bold">روش</th>
                   <th className="py-3.5 px-4 font-bold">مبلغ نهایی</th>
+                  <th className="py-3.5 px-4 font-bold">پرداختی / مانده</th>
                   <th className="py-3.5 px-4 font-bold">تاریخ</th>
                   <th className="py-3.5 px-4 font-bold">وضعیت</th>
                   <th className="py-3.5 px-4 font-bold text-center">عملیات</th>
@@ -486,14 +706,30 @@ export default function ManagerFinancePage() {
                 ) : (
                   pagination.paginatedItems.map((p) => {
                     const meta = PAYMENT_STATUS_META[p.status];
+                    const isOpen =
+                      p.status === "PENDING" ||
+                      p.status === "OVERDUE" ||
+                      p.status === "AWAITING_APPROVAL";
                     return (
                       <tr key={p.id} className="hover:bg-background/40 transition-colors">
-                        <td className="py-3.5 px-4 font-mono text-accent-cyan text-xs">{p.invoiceNumber}</td>
+                        <td className="py-3.5 px-4 font-mono text-accent-cyan text-xs">
+                          {p.invoiceNumber}
+                          {p.submittedTrackingCode && (
+                            <span className="block text-[10px] text-text-subtle mt-0.5">
+                              {p.submittedTrackingCode}
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3.5 px-4 font-bold text-text-body">{p.memberName}</td>
                         <td className="py-3.5 px-4 text-text-subtle">{p.category}</td>
-                        <td className="py-3.5 px-4 text-text-subtle">{p.method}</td>
                         <td className="py-3.5 px-4 font-bold text-primary whitespace-nowrap">
                           {formatCurrency(p.finalAmount)}
+                        </td>
+                        <td className="py-3.5 px-4 text-xs whitespace-nowrap">
+                          <span className="text-success block font-bold">{formatCurrency(p.paidAmount)}</span>
+                          {p.remainingAmount > 0 && (
+                            <span className="text-warning block">مانده: {formatCurrency(p.remainingAmount)}</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-text-subtle whitespace-nowrap">
                           {formatJalaliDate(p.createdAt)}
@@ -503,30 +739,59 @@ export default function ManagerFinancePage() {
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center justify-center gap-1.5">
-                            {p.status !== "PAID" && (
+                            {isOpen && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="success"
+                                  disabled={isBusy}
+                                  onClick={() => handleApprovePayment(p)}
+                                >
+                                  تایید
+                                </Button>
+                                <Button
+                                  size="icon"
+                                  variant="secondary"
+                                  title="ثبت پرداخت جزئی"
+                                  onClick={() => openRecordModal(p)}
+                                >
+                                  <Banknote className="w-4 h-4 text-success" />
+                                </Button>
+                                {p.paidAmount === 0 && (
+                                  <Button
+                                    size="icon"
+                                    variant="danger"
+                                    title="لغو فاکتور"
+                                    onClick={() => {
+                                      setCancelTarget(p);
+                                      setCancelReason("");
+                                    }}
+                                  >
+                                    <Ban className="w-4 h-4" />
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                            {p.status === "PAID" && (
                               <Button
-                                size="sm"
-                                variant="success"
-                                onClick={() => handleChangePaymentStatus(p, "PAID")}
+                                size="icon"
+                                variant="secondary"
+                                title="استرداد وجه"
+                                onClick={() => {
+                                  setRefundTarget(p);
+                                  setRefundReason("");
+                                }}
                               >
-                                تسویه
+                                <RotateCcw className="w-4 h-4 text-warning" />
                               </Button>
                             )}
                             <Button
                               size="icon"
                               variant="secondary"
-                              title="مشاهده و چاپ رسید"
+                              title="مشاهده رسید و دفتر کل"
                               onClick={() => setReceiptPayment(p)}
                             >
                               <Printer className="w-4 h-4 text-accent-cyan" />
-                            </Button>
-                            <Button
-                              size="icon"
-                              variant="danger"
-                              title="حذف فاکتور"
-                              onClick={() => setDeleteTarget(p)}
-                            >
-                              <Trash2 className="w-4 h-4" />
                             </Button>
                           </div>
                         </td>
@@ -577,14 +842,14 @@ export default function ManagerFinancePage() {
                     <p className="text-xs text-text-subtle">{p.description || p.category}</p>
                     <div className="flex items-center justify-between pt-3 border-t border-border/60">
                       <span className="text-base font-black text-warning">
-                        {formatCurrency(p.finalAmount)}
+                        {formatCurrency(p.remainingAmount)}
                       </span>
                       <div className="flex items-center gap-2">
-                        <Button size="sm" variant="secondary" onClick={() => setReceiptPayment(p)}>
-                          رسید
+                        <Button size="sm" variant="secondary" onClick={() => openRecordModal(p)}>
+                          پرداخت جزئی
                         </Button>
-                        <Button size="sm" onClick={() => handleChangePaymentStatus(p, "PAID")}>
-                          ثبت پرداخت
+                        <Button size="sm" disabled={isBusy} onClick={() => handleApprovePayment(p)}>
+                          تسویه کامل
                         </Button>
                       </div>
                     </div>
@@ -697,19 +962,20 @@ export default function ManagerFinancePage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <CurrencyInput control={paymentForm.control} name="amount" label="مبلغ اصلی" required />
             <CurrencyInput control={paymentForm.control} name="discount" label="تخفیف" />
+            <CurrencyInput control={paymentForm.control} name="initialPaidAmount" label="پرداختی اولیه (اختیاری)" />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <FormSelect
               control={paymentForm.control}
               name="status"
-              label="وضعیت پرداخت"
+              label="وضعیت فاکتور"
               options={[
-                { value: "PAID", label: "پرداخت‌شده" },
-                { value: "PENDING", label: "در انتظار پرداخت" },
+                { value: "PAID", label: "پرداخت‌شده (تسویه کامل)" },
+                { value: "PENDING", label: "در انتظار پرداخت / جزئی" },
                 { value: "OVERDUE", label: "معوق" },
               ]}
             />
@@ -768,16 +1034,161 @@ export default function ManagerFinancePage() {
         </form>
       </Modal>
 
-      <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
+      {/* مودال رد درخواست پرداخت */}
+      <Modal
+        isOpen={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title={`رد درخواست پرداخت ${rejectTarget?.invoiceNumber || ""}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRejectTarget(null)}>انصراف</Button>
+            <Button type="submit" form="reject-payment-form" variant="danger" isLoading={isBusy}>
+              ثبت رد درخواست
+            </Button>
+          </>
+        }
+      >
+        <form id="reject-payment-form" onSubmit={handleRejectPayment} className="space-y-3">
+          <p className="text-xs text-text-subtle">
+            دلیل رد برای ورزشکار نمایش داده می‌شود و امکان ثبت مجدد کد پیگیری صحیح برای او باز خواهد شد.
+          </p>
+          <textarea
+            rows={3}
+            required
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="مثلاً کد پیگیری در گردش حساب یافت نشد..."
+            className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+          />
+        </form>
+      </Modal>
 
-      <ConfirmDialog
-        isOpen={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDeletePayment}
-        isLoading={isDeleting}
-        title="حذف فاکتور"
-        description={`آیا از حذف فاکتور «${deleteTarget?.invoiceNumber}» مطمئن هستید؟`}
-      />
+      {/* مودال ثبت پرداخت جزئی */}
+      <Modal
+        isOpen={Boolean(recordTarget)}
+        onClose={() => setRecordTarget(null)}
+        title={`ثبت پرداخت — ${recordTarget?.invoiceNumber || ""}`}
+        subtitle={recordTarget ? `مانده فعلی: ${formatCurrency(recordTarget.remainingAmount)}` : undefined}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRecordTarget(null)}>انصراف</Button>
+            <Button type="submit" form="record-payment-form" variant="success" isLoading={isBusy}>
+              ثبت در دفتر کل
+            </Button>
+          </>
+        }
+      >
+        <form id="record-payment-form" onSubmit={handleRecordPayment} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-text-subtle block">مبلغ دریافتی (تومان)</label>
+            <input
+              type="number"
+              dir="ltr"
+              required
+              min={1000}
+              max={recordTarget?.remainingAmount}
+              step={1}
+              value={recordAmount}
+              onChange={(e) => setRecordAmount(e.target.value)}
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm font-mono text-left text-text-body outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-text-subtle block">روش پرداخت</label>
+            <select
+              value={recordMethod}
+              onChange={(e) => setRecordMethod(e.target.value as PaymentMethod)}
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+            >
+              {PAYMENT_METHODS.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-text-subtle block">کد پیگیری (اختیاری)</label>
+            <input
+              type="text"
+              dir="ltr"
+              value={recordTracking}
+              onChange={(e) => setRecordTracking(e.target.value)}
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm font-mono text-left text-text-body outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-bold text-text-subtle block">یادداشت (اختیاری)</label>
+            <input
+              type="text"
+              value={recordNote}
+              onChange={(e) => setRecordNote(e.target.value)}
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* مودال استرداد وجه */}
+      <Modal
+        isOpen={Boolean(refundTarget)}
+        onClose={() => setRefundTarget(null)}
+        title={`استرداد وجه فاکتور ${refundTarget?.invoiceNumber || ""}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRefundTarget(null)}>انصراف</Button>
+            <Button type="submit" form="refund-payment-form" variant="danger" isLoading={isBusy}>
+              ثبت استرداد
+            </Button>
+          </>
+        }
+      >
+        <form id="refund-payment-form" onSubmit={handleRefundPayment} className="space-y-3">
+          <p className="text-xs text-text-subtle">
+            با استرداد وجه، یک تراکنش معکوس (`REFUND`) در دفتر کل ثبت شده و درآمد/تراز مالی ورزشکار اصلاح می‌شود.
+          </p>
+          <textarea
+            rows={3}
+            required
+            value={refundReason}
+            onChange={(e) => setRefundReason(e.target.value)}
+            placeholder="دلیل استرداد وجه..."
+            className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+          />
+        </form>
+      </Modal>
+
+      {/* مودال لغو فاکتور */}
+      <Modal
+        isOpen={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
+        title={`لغو فاکتور ${cancelTarget?.invoiceNumber || ""}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setCancelTarget(null)}>انصراف</Button>
+            <Button type="submit" form="cancel-payment-form" variant="danger" isLoading={isBusy}>
+              تایید لغو
+            </Button>
+          </>
+        }
+      >
+        <form id="cancel-payment-form" onSubmit={handleCancelPayment} className="space-y-3">
+          <p className="text-xs text-text-subtle">
+            برای حفظ تاریخچه حسابرسی، فاکتور لغو می‌شود و بدهی آن از حساب ورزشکار کسر خواهد شد.
+          </p>
+          <input
+            type="text"
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            placeholder="دلیل لغو (اختیاری)..."
+            className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+          />
+        </form>
+      </Modal>
+
+      <ReceiptModal payment={receiptPayment} onClose={() => setReceiptPayment(null)} />
     </div>
   );
 }

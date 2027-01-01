@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb, readDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { refreshMemberStatus } from "@/lib/server/repository";
+import { mapMember } from "@/lib/server/mappers";
+import { repository } from "@/lib/server/repository";
 import { memberFormSchema } from "@/lib/validators";
 import { buildPackageDisplayName } from "@/lib/utils";
 
@@ -13,17 +14,32 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const auth = await requireRole(["manager", "trainer", "athlete"]);
     if (auth.errorResponse) return auth.errorResponse;
     const { id } = await context.params;
-    const db = await readDb();
-    const member = db.members.find((m) => m.id === decodeURIComponent(id));
+    const decodedId = decodeURIComponent(id);
+
+    const member = await prisma.member.findUnique({
+      where: { id: decodedId },
+      include: { trainer: { select: { fullName: true } } },
+    });
     if (!member) return jsonError("ورزشکار یافت نشد.", 404);
 
     if (auth.session.role === "athlete") {
-      const user = db.users.find((u) => u.id === auth.session.userId);
-      if (member.id !== user?.memberId && member.phoneNumber !== auth.session.phone) {
-        return jsonError("عدم دسترسی", 403);
+      const owns =
+        (auth.session.memberId && member.id === auth.session.memberId) ||
+        member.phoneNumber === auth.session.phone;
+      if (!owns) return jsonError("عدم دسترسی", 403);
+    }
+
+    if (auth.session.role === "trainer") {
+      const trainer = auth.session.trainerId
+        ? { id: auth.session.trainerId }
+        : await prisma.trainer.findFirst({ where: { mobile: auth.session.phone }, select: { id: true } });
+      if (!trainer || member.trainerId !== trainer.id) {
+        return jsonError("شما فقط به اطلاعات شاگردان خودتان دسترسی دارید.", 403);
       }
     }
-    return jsonSuccess(refreshMemberStatus(member, db.settings.autoReminderDays || 7));
+
+    const settings = await repository.getSettings();
+    return jsonSuccess(mapMember(member, settings.autoReminderDays || 7));
   } catch (err) {
     return handleRouteError(err);
   }
@@ -34,47 +50,63 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     const auth = await requireRole(["manager"]);
     if (auth.errorResponse) return auth.errorResponse;
     const { id } = await context.params;
+    const decodedId = decodeURIComponent(id);
+
     const body = await req.json();
     const parsed = memberFormSchema.safeParse(body);
     if (!parsed.success) {
       return jsonError("اطلاعات ورزشکار معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const updated = await mutateDb((db) => {
-      const idx = db.members.findIndex((m) => m.id === decodeURIComponent(id));
-      if (idx === -1) return null;
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.member.findUnique({ where: { id: decodedId } });
+      if (!existing) return null;
 
-      const pkg = db.packages.find((p) => p.id === parsed.data.packageId);
+      const phoneConflict = await tx.member.findFirst({
+        where: { phoneNumber: parsed.data.phoneNumber, NOT: { id: existing.id } },
+        select: { id: true },
+      });
+      if (phoneConflict) return "PHONE_CONFLICT" as const;
+
+      const pkg = await tx.workoutPackage.findUnique({ where: { id: parsed.data.packageId } });
       const trainer = parsed.data.trainerId
-        ? db.trainers.find((t) => t.id === parsed.data.trainerId)
-        : undefined;
+        ? await tx.trainer.findUnique({ where: { id: parsed.data.trainerId } })
+        : null;
 
-      const existing = db.members[idx];
       const packageName = pkg
         ? buildPackageDisplayName(pkg.sportName, pkg.packageType, pkg.duration)
         : existing.packageName;
-      const debtAmount = pkg ? Math.max(0, pkg.priceAmount - (parsed.data.paidAmount || 0)) : existing.debtAmount;
 
-      db.members[idx] = {
-        ...existing,
-        fullName: parsed.data.fullName,
-        phoneNumber: parsed.data.phoneNumber,
-        nationalId: parsed.data.nationalId || undefined,
-        sportName: parsed.data.sportName,
-        packageId: pkg?.id ?? existing.packageId,
-        packageType: pkg?.packageType ?? existing.packageType,
-        packageName,
-        paidAmount: parsed.data.paidAmount ?? existing.paidAmount,
-        debtAmount,
-        trainerId: trainer?.id,
-        trainerName: trainer?.fullName,
-        notes: parsed.data.notes,
-      };
-      return refreshMemberStatus(db.members[idx], db.settings.autoReminderDays || 7);
+      // IMPORTANT: Do NOT overwrite paidAmount/debtAmount from member edit form;
+      // balances are strictly derived from the Payment Ledger.
+      return tx.member.update({
+        where: { id: existing.id },
+        data: {
+          fullName: parsed.data.fullName,
+          phoneNumber: parsed.data.phoneNumber,
+          nationalId: parsed.data.nationalId || null,
+          sportName: parsed.data.sportName,
+          packageId: pkg?.id ?? existing.packageId,
+          packageType: pkg?.packageType ?? existing.packageType,
+          packageName,
+          trainerId: trainer?.id ?? null,
+          notes: parsed.data.notes || null,
+        },
+        include: { trainer: { select: { fullName: true } } },
+      });
     });
 
     if (!updated) return jsonError("ورزشکار یافت نشد.", 404);
-    return jsonSuccess(updated, { message: "اطلاعات ورزشکار به‌روزرسانی شد." });
+    if (updated === "PHONE_CONFLICT") {
+      return jsonError("شماره همراه واردشده قبلاً برای ورزشکار دیگری ثبت شده است.", 409, {
+        phoneNumber: "شماره تکراری است.",
+      });
+    }
+
+    const settings = await repository.getSettings();
+    return jsonSuccess(mapMember(updated, settings.autoReminderDays || 7), {
+      message: "اطلاعات ورزشکار به‌روزرسانی شد.",
+    });
   } catch (err) {
     return handleRouteError(err);
   }
@@ -85,15 +117,13 @@ export async function DELETE(_req: NextRequest, context: RouteContext) {
     const auth = await requireRole(["manager"]);
     if (auth.errorResponse) return auth.errorResponse;
     const { id } = await context.params;
+    const decodedId = decodeURIComponent(id);
 
-    const removed = await mutateDb((db) => {
-      const idx = db.members.findIndex((m) => m.id === decodeURIComponent(id));
-      if (idx === -1) return false;
-      db.members.splice(idx, 1);
-      return true;
-    });
+    const existing = await prisma.member.findUnique({ where: { id: decodedId } });
+    if (!existing) return jsonError("ورزشکار یافت نشد.", 404);
 
-    if (!removed) return jsonError("ورزشکار یافت نشد.", 404);
+    // Payments have onDelete: SetNull so financial audit history is preserved
+    await prisma.member.delete({ where: { id: decodedId } });
     return jsonSuccess({ deleted: true }, { message: "ورزشکار با موفقیت حذف شد." });
   } catch (err) {
     return handleRouteError(err);

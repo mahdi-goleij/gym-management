@@ -1,13 +1,13 @@
 import { NextRequest } from "next/server";
-import { attachSessionCookie, sanitizeUser } from "@/lib/server/auth";
-import { mutateDb } from "@/lib/server/db";
+import { attachSessionCookie, createDbSession, sanitizeDbUser } from "@/lib/server/auth";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
 import { hashPassword } from "@/lib/server/password";
-import { makeId } from "@/lib/server/repository";
+import { checkRateLimit, getClientIp } from "@/lib/server/rate-limit";
+import { makeId } from "@/lib/server/finance";
 import { registerSchema } from "@/lib/validators";
 import { ROLE_HOME_ROUTES } from "@/lib/constants";
 import { addDaysIso, todayIso } from "@/lib/utils";
-import type { Member, StoredUser } from "@/types";
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,20 +17,52 @@ export async function POST(req: NextRequest) {
       return jsonError("لطفاً خطاهای فرم را بررسی کنید.", 400, zodFieldErrors(parsed.error));
     }
 
-    const result = await mutateDb((db) => {
-      const exists = db.users.some((u) => u.phone === parsed.data.phone);
+    const ip = getClientIp(req);
+    const limit = checkRateLimit(`register:${ip}`, 6, 30 * 60_000);
+    if (!limit.allowed) {
+      return jsonError(
+        `تعداد ثبت‌نام‌های مجاز از این شبکه به پایان رسیده. لطفاً ${limit.retryAfterSeconds} ثانیه دیگر تلاش کنید.`,
+        429
+      );
+    }
+
+    const passwordHash = await hashPassword(parsed.data.password);
+
+    const result = await prisma.$transaction(async (tx) => {
+      const exists = await tx.user.findUnique({ where: { phone: parsed.data.phone } });
       if (exists) {
-        return { error: "این شماره همراه قبلاً ثبت‌نام شده است." as const };
+        return { error: "این شماره همراه قبلاً ثبت‌نام شده است.", status: 409 } as const;
+      }
+
+      // Prevent hijacking an existing manager-created member profile by unverified phone registration
+      const existingMember = await tx.member.findUnique({ where: { phoneNumber: parsed.data.phone } });
+      if (existingMember) {
+        return {
+          error:
+            "این شماره همراه قبلاً در لیست اعضای باشگاه ثبت شده است. لطفاً برای فعال‌سازی حساب با پذیرش باشگاه هماهنگ کنید.",
+          status: 409,
+        } as const;
       }
 
       const today = todayIso();
       const userId = makeId("usr");
-      // اگر ورزشکار قبلاً توسط مدیر ثبت شده باشد، به همان رکورد متصل شود
-      let member = db.members.find((m) => m.phoneNumber === parsed.data.phone);
-      if (!member) {
-        const defaultSport = db.sports.find((s) => s.active)?.name || "بدنسازی";
-        const newMember: Member = {
+      const defaultSport = (await tx.sport.findFirst({ where: { active: true }, orderBy: { sortOrder: "asc" } }))?.name || "بدنسازی";
+
+      const user = await tx.user.create({
+        data: {
+          id: userId,
+          fullName: parsed.data.fullName,
+          phone: parsed.data.phone,
+          role: "athlete",
+          passwordHash,
+          createdAt: today,
+        },
+      });
+
+      const member = await tx.member.create({
+        data: {
           id: makeId("mem"),
+          userId: user.id,
           fullName: parsed.data.fullName,
           phoneNumber: parsed.data.phone,
           sportName: defaultSport,
@@ -38,43 +70,42 @@ export async function POST(req: NextRequest) {
           packageName: "اشتراک آزمایشی اولیه — ۷ روزه",
           startDate: today,
           endDate: addDaysIso(today, 7),
-          daysRemaining: 7,
           totalDays: 7,
-          status: "WARNING",
           paidAmount: 0,
           debtAmount: 0,
-          userId,
           createdAt: today,
-        };
-        db.members.unshift(newMember);
-        member = newMember;
-      } else {
-        member.userId = userId;
-      }
+        },
+      });
 
-      const newUser: StoredUser = {
-        id: userId,
-        fullName: parsed.data.fullName,
-        phone: parsed.data.phone,
-        role: "athlete",
-        memberId: member.id,
-        passwordHash: hashPassword(parsed.data.password),
-        createdAt: today,
+      return {
+        user: {
+          ...user,
+          trainer: null,
+          member: { id: member.id },
+        },
       };
-      db.users.push(newUser);
-
-      return { user: newUser };
     });
 
     if ("error" in result && result.error) {
-      return jsonError(result.error, 409, { phone: result.error });
+      return jsonError(result.error, result.status, { phone: result.error });
     }
 
+    const { token } = await createDbSession(
+      {
+        id: result.user.id,
+        role: result.user.role,
+        phone: result.user.phone,
+        fullName: result.user.fullName,
+        memberId: result.user.member.id,
+      },
+      req
+    );
+
     const res = jsonSuccess(
-      { user: sanitizeUser(result.user), redirectTo: ROLE_HOME_ROUTES.athlete },
+      { user: sanitizeDbUser(result.user), redirectTo: ROLE_HOME_ROUTES.athlete },
       { status: 201, message: "ثبت‌نام با موفقیت انجام شد." }
     );
-    attachSessionCookie(res, result.user);
+    attachSessionCookie(res, token);
     return res;
   } catch (err) {
     return handleRouteError(err);

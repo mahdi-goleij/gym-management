@@ -1,27 +1,35 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb, readDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { makeId } from "@/lib/server/repository";
+import { assertSafeToman, makeId } from "@/lib/server/finance";
+import { mapPayout } from "@/lib/server/mappers";
 import { payoutFormSchema } from "@/lib/validators";
 import { todayIso } from "@/lib/utils";
-import type { TrainerPayout } from "@/types";
 
 export async function GET() {
   try {
     const auth = await requireRole(["manager", "trainer"]);
     if (auth.errorResponse) return auth.errorResponse;
 
-    const db = await readDb();
-    const payouts = [...db.payouts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
     if (auth.session.role === "trainer") {
-      const user = db.users.find((u) => u.id === auth.session.userId);
-      const trainer = db.trainers.find((t) => t.id === user?.trainerId || t.mobile === auth.session.phone);
-      return jsonSuccess(payouts.filter((po) => po.trainerId === trainer?.id));
+      const trainer = auth.session.trainerId
+        ? { id: auth.session.trainerId }
+        : await prisma.trainer.findFirst({ where: { mobile: auth.session.phone }, select: { id: true } });
+
+      if (!trainer) return jsonSuccess([]);
+
+      const payouts = await prisma.trainerPayout.findMany({
+        where: { trainerId: trainer.id },
+        orderBy: { createdAt: "desc" },
+      });
+      return jsonSuccess(payouts.map(mapPayout));
     }
 
-    return jsonSuccess(payouts);
+    const payouts = await prisma.trainerPayout.findMany({
+      orderBy: { createdAt: "desc" },
+    });
+    return jsonSuccess(payouts.map(mapPayout));
   } catch (err) {
     return handleRouteError(err);
   }
@@ -38,32 +46,39 @@ export async function POST(req: NextRequest) {
       return jsonError("اطلاعات تسویه‌حساب معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const result = await mutateDb((db) => {
-      const trainer = db.trainers.find((t) => t.id === parsed.data.trainerId);
-      if (!trainer) return { error: "مربی یافت نشد." as const };
+    const created = await prisma.$transaction(async (tx) => {
+      const trainer = await tx.trainer.findUnique({ where: { id: parsed.data.trainerId } });
+      if (!trainer) return null;
+
+      const baseAmount = assertSafeToman(parsed.data.baseAmount, "مبلغ پایه");
+      const commissionAmount = assertSafeToman(parsed.data.commissionAmount, "پورسانت");
+      const bonus = assertSafeToman(parsed.data.bonus, "پاداش");
+      const totalAmount = assertSafeToman(baseAmount + commissionAmount + bonus, "جمع تسویه");
       const today = todayIso();
-      const totalAmount = parsed.data.baseAmount + parsed.data.commissionAmount + parsed.data.bonus;
-      const newPayout: TrainerPayout = {
-        id: makeId("po"),
-        trainerId: trainer.id,
-        trainerName: trainer.fullName,
-        periodLabel: parsed.data.periodLabel,
-        sessionsCount: parsed.data.sessionsCount,
-        baseAmount: parsed.data.baseAmount,
-        commissionAmount: parsed.data.commissionAmount,
-        bonus: parsed.data.bonus,
-        totalAmount,
-        status: parsed.data.status,
-        paidAt: parsed.data.status === "PAID" ? today : undefined,
-        note: parsed.data.note,
-        createdAt: today,
-      };
-      db.payouts.unshift(newPayout);
-      return { payout: newPayout };
+
+      return tx.trainerPayout.create({
+        data: {
+          id: makeId("po"),
+          trainerId: trainer.id,
+          trainerName: trainer.fullName,
+          periodLabel: parsed.data.periodLabel,
+          sessionsCount: parsed.data.sessionsCount,
+          baseAmount,
+          commissionAmount,
+          bonus,
+          totalAmount,
+          status: parsed.data.status,
+          paidAt: parsed.data.status === "PAID" ? today : null,
+          approvedByUserId: parsed.data.status === "PAID" ? auth.session.userId : null,
+          approvedAt: parsed.data.status === "PAID" ? new Date() : null,
+          note: parsed.data.note || null,
+          createdAt: today,
+        },
+      });
     });
 
-    if ("error" in result && result.error) return jsonError(result.error, 404);
-    return jsonSuccess(result.payout, { status: 201, message: "تسویه‌حساب مربی ثبت شد." });
+    if (!created) return jsonError("مربی یافت نشد.", 404);
+    return jsonSuccess(mapPayout(created), { status: 201, message: "تسویه‌حساب مربی ثبت شد." });
   } catch (err) {
     return handleRouteError(err);
   }

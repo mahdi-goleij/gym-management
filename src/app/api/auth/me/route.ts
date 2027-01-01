@@ -1,8 +1,13 @@
 import { NextRequest } from "next/server";
-import { attachSessionCookie, requireRole, sanitizeUser } from "@/lib/server/auth";
-import { mutateDb } from "@/lib/server/db";
+import {
+  attachSessionCookie,
+  createDbSession,
+  requireRole,
+  revokeCurrentSession,
+  sanitizeDbUser,
+} from "@/lib/server/auth";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { repository } from "@/lib/server/repository";
 import { profileUpdateSchema } from "@/lib/validators";
 
 export async function GET() {
@@ -10,12 +15,18 @@ export async function GET() {
     const auth = await requireRole();
     if (auth.errorResponse) return auth.errorResponse;
 
-    const user = await repository.findUserById(auth.session.userId);
+    const user = await prisma.user.findUnique({
+      where: { id: auth.session.userId },
+      include: {
+        trainer: { select: { id: true } },
+        member: { select: { id: true } },
+      },
+    });
     if (!user) {
       return jsonError("کاربر یافت نشد.", 404);
     }
 
-    return jsonSuccess(sanitizeUser(user));
+    return jsonSuccess(sanitizeDbUser(user));
   } catch (err) {
     return handleRouteError(err);
   }
@@ -32,38 +43,79 @@ export async function PATCH(req: NextRequest) {
       return jsonError("اطلاعات پروفایل معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const updated = await mutateDb((db) => {
-      const user = db.users.find((u) => u.id === auth.session.userId);
+    const updated = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: auth.session.userId },
+        include: {
+          trainer: { select: { id: true } },
+          member: { select: { id: true } },
+        },
+      });
       if (!user) return null;
 
-      const phoneConflict = db.users.some((u) => u.phone === parsed.data.phone && u.id !== user.id);
+      const phoneConflict = await tx.user.findFirst({
+        where: { phone: parsed.data.phone, NOT: { id: user.id } },
+        select: { id: true },
+      });
       if (phoneConflict) return "CONFLICT" as const;
 
-      user.fullName = parsed.data.fullName;
-      user.phone = parsed.data.phone;
+      const phoneChanged = user.phone !== parsed.data.phone;
 
-      if (user.memberId) {
-        const member = db.members.find((m) => m.id === user.memberId);
-        if (member) {
-          member.fullName = parsed.data.fullName;
-          member.phoneNumber = parsed.data.phone;
-        }
+      const savedUser = await tx.user.update({
+        where: { id: user.id },
+        data: {
+          fullName: parsed.data.fullName,
+          phone: parsed.data.phone,
+          ...(phoneChanged ? { phoneVerifiedAt: null } : {}),
+        },
+        include: {
+          trainer: { select: { id: true } },
+          member: { select: { id: true } },
+        },
+      });
+
+      if (savedUser.member) {
+        await tx.member.update({
+          where: { id: savedUser.member.id },
+          data: {
+            fullName: parsed.data.fullName,
+            phoneNumber: parsed.data.phone,
+          },
+        });
       }
-      if (user.trainerId) {
-        const trainer = db.trainers.find((t) => t.id === user.trainerId);
-        if (trainer) {
-          trainer.fullName = parsed.data.fullName;
-          trainer.mobile = parsed.data.phone;
-        }
+      if (savedUser.trainer) {
+        await tx.trainer.update({
+          where: { id: savedUser.trainer.id },
+          data: {
+            fullName: parsed.data.fullName,
+            mobile: parsed.data.phone,
+          },
+        });
       }
-      return user;
+
+      return savedUser;
     });
 
     if (!updated) return jsonError("کاربر یافت نشد.", 404);
-    if (updated === "CONFLICT") return jsonError("این شماره همراه قبلاً ثبت شده است.", 409, { phone: "شماره تکراری است." });
+    if (updated === "CONFLICT") {
+      return jsonError("این شماره همراه قبلاً ثبت شده است.", 409, { phone: "شماره تکراری است." });
+    }
 
-    const res = jsonSuccess(sanitizeUser(updated), { message: "پروفایل با موفقیت به‌روزرسانی شد." });
-    attachSessionCookie(res, updated);
+    await revokeCurrentSession();
+    const { token } = await createDbSession(
+      {
+        id: updated.id,
+        role: updated.role,
+        phone: updated.phone,
+        fullName: updated.fullName,
+        trainerId: updated.trainer?.id,
+        memberId: updated.member?.id,
+      },
+      req
+    );
+
+    const res = jsonSuccess(sanitizeDbUser(updated), { message: "پروفایل با موفقیت به‌روزرسانی شد." });
+    attachSessionCookie(res, token);
     return res;
   } catch (err) {
     return handleRouteError(err);

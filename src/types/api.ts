@@ -28,7 +28,7 @@ export interface ManagerDashboardSummary {
 }
 
 export interface TrainerDashboardSummary {
-  trainer: Trainer;
+  trainer?: Trainer;
   assignedAthletesCount: number;
   activePlansCount: number;
   upcomingSessionsCount: number;
@@ -39,7 +39,7 @@ export interface TrainerDashboardSummary {
 }
 
 export interface AthleteDashboardSummary {
-  member: Member;
+  member?: Member;
   trainer?: Trainer;
   activePlan?: WorkoutPlan;
   upcomingSessions: TrainingSession[];

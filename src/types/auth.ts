@@ -8,6 +8,7 @@ export interface User {
   avatarColor?: string;
   trainerId?: string;
   memberId?: string;
+  phoneVerifiedAt?: string;
   createdAt: string;
 }
 
@@ -16,9 +17,12 @@ export interface StoredUser extends User {
 }
 
 export interface SessionPayload {
+  sid: string;
   userId: string;
   role: UserRole;
   phone: string;
   fullName: string;
+  trainerId?: string;
+  memberId?: string;
   exp: number;
 }

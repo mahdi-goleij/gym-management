@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb, readDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
+import { mapTrainer } from "@/lib/server/mappers";
 import { trainerFormSchema } from "@/lib/validators";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -11,13 +12,18 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const auth = await requireRole();
     if (auth.errorResponse) return auth.errorResponse;
     const { id } = await context.params;
-    const db = await readDb();
-    const trainer = db.trainers.find((t) => t.id === decodeURIComponent(id));
+    const decodedId = decodeURIComponent(id);
+
+    const trainer = await prisma.trainer.findUnique({ where: { id: decodedId } });
     if (!trainer) return jsonError("مربی یافت نشد.", 404);
-    return jsonSuccess({
-      ...trainer,
-      activeAthletesCount: db.members.filter((m) => m.trainerId === trainer.id).length,
-    });
+
+    const activeAthletesCount = await prisma.member.count({ where: { trainerId: trainer.id } });
+    const isManager = auth.session.role === "manager";
+    const isSelf = auth.session.role === "trainer" && auth.session.trainerId === trainer.id;
+
+    return jsonSuccess(
+      mapTrainer(trainer, activeAthletesCount, { redactSensitive: !isManager && !isSelf })
+    );
   } catch (err) {
     return handleRouteError(err);
   }
@@ -31,16 +37,19 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     const decodedId = decodeURIComponent(id);
     const body = await req.json();
 
-    // پشتیبانی از تغییر سریع وضعیت توسط مدیر
-    if (body && typeof body.status === "string" && Object.keys(body).length === 1 && auth.session.role === "manager") {
-      const toggled = await mutateDb((db) => {
-        const trainer = db.trainers.find((t) => t.id === decodedId);
-        if (!trainer) return null;
-        trainer.status = body.status === "active" ? "active" : "inactive";
-        return trainer;
+    if (
+      body &&
+      typeof body.status === "string" &&
+      Object.keys(body).length === 1 &&
+      auth.session.role === "manager"
+    ) {
+      const existing = await prisma.trainer.findUnique({ where: { id: decodedId } });
+      if (!existing) return jsonError("مربی یافت نشد.", 404);
+      const toggled = await prisma.trainer.update({
+        where: { id: decodedId },
+        data: { status: body.status === "active" ? "active" : "inactive" },
       });
-      if (!toggled) return jsonError("مربی یافت نشد.", 404);
-      return jsonSuccess(toggled, { message: "وضعیت مربی تغییر یافت." });
+      return jsonSuccess(mapTrainer(toggled), { message: "وضعیت مربی تغییر یافت." });
     }
 
     const parsed = trainerFormSchema.partial().safeParse(body);
@@ -48,36 +57,45 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       return jsonError("اطلاعات مربی معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const updated = await mutateDb((db) => {
-      const idx = db.trainers.findIndex((t) => t.id === decodedId);
-      if (idx === -1) return null;
+    const existing = await prisma.trainer.findUnique({ where: { id: decodedId } });
+    if (!existing) return jsonError("مربی یافت نشد.", 404);
 
-      if (auth.session.role === "trainer") {
-        const user = db.users.find((u) => u.id === auth.session.userId);
-        if (db.trainers[idx].id !== user?.trainerId && db.trainers[idx].mobile !== auth.session.phone) {
-          return "FORBIDDEN" as const;
-        }
-        // مربی فقط اطلاعات عمومی/بیو خودش را تغییر می‌دهد
-        db.trainers[idx] = {
-          ...db.trainers[idx],
-          fullName: parsed.data.fullName ?? db.trainers[idx].fullName,
-          bio: parsed.data.bio ?? db.trainers[idx].bio,
-          experienceYears: parsed.data.experienceYears ?? db.trainers[idx].experienceYears,
-          specialty: parsed.data.specialty ?? db.trainers[idx].specialty,
-        };
-        return db.trainers[idx];
-      }
+    if (auth.session.role === "trainer") {
+      const isSelf = existing.id === auth.session.trainerId || existing.mobile === auth.session.phone;
+      if (!isSelf) return jsonError("عدم دسترسی", 403);
 
-      db.trainers[idx] = {
-        ...db.trainers[idx],
-        ...parsed.data,
-      };
-      return db.trainers[idx];
+      const updated = await prisma.trainer.update({
+        where: { id: decodedId },
+        data: {
+          fullName: parsed.data.fullName ?? existing.fullName,
+          bio: parsed.data.bio !== undefined ? parsed.data.bio || null : existing.bio,
+          experienceYears: parsed.data.experienceYears ?? existing.experienceYears,
+          specialty: parsed.data.specialty ?? existing.specialty,
+        },
+      });
+      return jsonSuccess(mapTrainer(updated), { message: "اطلاعات مربی با موفقیت به‌روزرسانی شد." });
+    }
+
+    const updated = await prisma.trainer.update({
+      where: { id: decodedId },
+      data: {
+        ...(parsed.data.fullName !== undefined ? { fullName: parsed.data.fullName } : {}),
+        ...(parsed.data.mobile !== undefined ? { mobile: parsed.data.mobile } : {}),
+        ...(parsed.data.nationalId !== undefined ? { nationalId: parsed.data.nationalId } : {}),
+        ...(parsed.data.specialty !== undefined ? { specialty: parsed.data.specialty } : {}),
+        ...(parsed.data.contractType !== undefined ? { contractType: parsed.data.contractType } : {}),
+        ...(parsed.data.commissionPercent !== undefined
+          ? { commissionPercent: Math.round(parsed.data.commissionPercent) }
+          : {}),
+        ...(parsed.data.baseSalary !== undefined ? { baseSalary: Math.round(parsed.data.baseSalary) } : {}),
+        ...(parsed.data.experienceYears !== undefined
+          ? { experienceYears: Math.round(parsed.data.experienceYears) }
+          : {}),
+        ...(parsed.data.bio !== undefined ? { bio: parsed.data.bio || null } : {}),
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+      },
     });
-
-    if (!updated) return jsonError("مربی یافت نشد.", 404);
-    if (updated === "FORBIDDEN") return jsonError("عدم دسترسی", 403);
-    return jsonSuccess(updated, { message: "اطلاعات مربی با موفقیت به‌روزرسانی شد." });
+    return jsonSuccess(mapTrainer(updated), { message: "اطلاعات مربی با موفقیت به‌روزرسانی شد." });
   } catch (err) {
     return handleRouteError(err);
   }
@@ -88,15 +106,20 @@ export async function DELETE(_req: NextRequest, context: RouteContext) {
     const auth = await requireRole(["manager"]);
     if (auth.errorResponse) return auth.errorResponse;
     const { id } = await context.params;
+    const decodedId = decodeURIComponent(id);
 
-    const removed = await mutateDb((db) => {
-      const idx = db.trainers.findIndex((t) => t.id === decodeURIComponent(id));
-      if (idx === -1) return false;
-      db.trainers.splice(idx, 1);
-      return true;
-    });
+    const existing = await prisma.trainer.findUnique({ where: { id: decodedId } });
+    if (!existing) return jsonError("مربی یافت نشد.", 404);
 
-    if (!removed) return jsonError("مربی یافت نشد.", 404);
+    const payoutsCount = await prisma.trainerPayout.count({ where: { trainerId: decodedId } });
+    if (payoutsCount > 0) {
+      return jsonError(
+        "این مربی دارای سوابق تسویه‌حساب مالی است و قابل حذف نیست. می‌توانید وضعیت او را غیرفعال کنید.",
+        409
+      );
+    }
+
+    await prisma.trainer.delete({ where: { id: decodedId } });
     return jsonSuccess({ deleted: true }, { message: "مربی با موفقیت حذف شد." });
   } catch (err) {
     return handleRouteError(err);

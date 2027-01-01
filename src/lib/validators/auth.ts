@@ -32,10 +32,12 @@ export const loginSchema = z.object({
 
 export const otpRequestSchema = z.object({
   phone: iranMobileSchema,
+  purpose: z.enum(["login", "register"]).default("login"),
 });
 
 export const otpVerifySchema = z.object({
   phone: iranMobileSchema,
+  purpose: z.enum(["login", "register"]).default("login"),
   code: z
     .string()
     .transform((v) => stripNonDigits(v))

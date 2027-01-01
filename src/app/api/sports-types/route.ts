@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { handleRouteError, jsonError, jsonSuccess } from "@/lib/server/errors";
+import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
 import { repository } from "@/lib/server/repository";
-import type { SportOrTypeItem } from "@/types";
+import { sportsAndTypesPayloadSchema } from "@/lib/validators";
 
 export async function GET() {
   try {
@@ -20,15 +20,13 @@ export async function PUT(req: NextRequest) {
     const auth = await requireRole(["manager"]);
     if (auth.errorResponse) return auth.errorResponse;
 
-    const body = (await req.json()) as { sports?: SportOrTypeItem[]; packageTypes?: SportOrTypeItem[] };
-    if (body.sports && (!Array.isArray(body.sports) || body.sports.length === 0)) {
-      return jsonError("حداقل یک رشته ورزشی باید وجود داشته باشد.", 400);
-    }
-    if (body.packageTypes && (!Array.isArray(body.packageTypes) || body.packageTypes.length === 0)) {
-      return jsonError("حداقل یک نوع ارائه باید وجود داشته باشد.", 400);
+    const body = await req.json();
+    const parsed = sportsAndTypesPayloadSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonError("اطلاعات ارسالی معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const updated = await repository.saveSportsAndTypes(body);
+    const updated = await repository.saveSportsAndTypes(parsed.data);
     return jsonSuccess(updated, { message: "تغییرات با موفقیت ذخیره شد." });
   } catch (err) {
     return handleRouteError(err);

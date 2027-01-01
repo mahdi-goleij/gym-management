@@ -1,11 +1,12 @@
 import { NextRequest } from "next/server";
 import { requireRole } from "@/lib/server/auth";
-import { mutateDb } from "@/lib/server/db";
+import { prisma } from "@/lib/server/prisma";
 import { handleRouteError, jsonError, jsonSuccess, zodFieldErrors } from "@/lib/server/errors";
-import { makeId, repository } from "@/lib/server/repository";
+import { makeId } from "@/lib/server/finance";
+import { mapPackage } from "@/lib/server/mappers";
+import { repository } from "@/lib/server/repository";
 import { packageFormSchema } from "@/lib/validators";
 import { durationToDays, formatDurationLabel, todayIso } from "@/lib/utils";
-import type { WorkoutPackage } from "@/types";
 
 export async function GET() {
   try {
@@ -29,10 +30,11 @@ export async function POST(req: NextRequest) {
       return jsonError("اطلاعات پکیج معتبر نیست.", 400, zodFieldErrors(parsed.error));
     }
 
-    const pkg = await mutateDb((db) => {
-      const durationDays = durationToDays(parsed.data.durationValue, parsed.data.durationUnit);
-      const duration = formatDurationLabel(parsed.data.durationValue, parsed.data.durationUnit);
-      const newPkg: WorkoutPackage = {
+    const durationDays = durationToDays(parsed.data.durationValue, parsed.data.durationUnit);
+    const duration = formatDurationLabel(parsed.data.durationValue, parsed.data.durationUnit);
+
+    const created = await prisma.workoutPackage.create({
+      data: {
         id: makeId("pkg"),
         title: parsed.data.title || `${parsed.data.sportName} ${parsed.data.packageType}`,
         sportName: parsed.data.sportName,
@@ -41,16 +43,14 @@ export async function POST(req: NextRequest) {
         durationUnit: parsed.data.durationUnit,
         duration,
         durationDays,
-        priceAmount: parsed.data.priceAmount,
-        features: parsed.data.features,
+        priceAmount: Math.round(parsed.data.priceAmount),
+        featuresJson: JSON.stringify(parsed.data.features),
         active: parsed.data.active,
         createdAt: todayIso(),
-      };
-      db.packages.unshift(newPkg);
-      return newPkg;
+      },
     });
 
-    return jsonSuccess(pkg, { status: 201, message: "پکیج تمرینی جدید ایجاد شد." });
+    return jsonSuccess(mapPackage(created), { status: 201, message: "پکیج تمرینی جدید ایجاد شد." });
   } catch (err) {
     return handleRouteError(err);
   }

@@ -22,8 +22,9 @@ export const workoutPlanFormSchema = z.object({
 
 export const trainingSessionSchema = z.object({
   title: z.string().trim().min(2, "عنوان جلسه الزامی است."),
+  trainerId: z.string().optional(),
   memberId: z.string().optional(),
-  date: z.string().min(1, "تاریخ جلسه الزامی است."),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "تاریخ جلسه نامعتبر است."),
   startTime: z.string().regex(/^\d{2}:\d{2}$/, "ساعت باید به فرمت HH:mm باشد."),
   durationMinutes: z.coerce.number().int().min(15).max(240).default(60),
   room: z.string().max(60).optional(),
@@ -32,7 +33,8 @@ export const trainingSessionSchema = z.object({
 });
 
 export const bodyProgressSchema = z.object({
-  date: z.string().min(1, "تاریخ اندازه‌گیری الزامی است."),
+  memberId: z.string().optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "تاریخ اندازه‌گیری نامعتبر است."),
   weightKg: z.coerce.number().min(20, "وزن نامعتبر است.").max(300),
   bodyFatPercent: z.coerce.number().min(1).max(70).optional(),
   chestCm: z.coerce.number().min(30).max(200).optional(),

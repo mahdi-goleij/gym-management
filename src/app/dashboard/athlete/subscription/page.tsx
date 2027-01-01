@@ -1,19 +1,34 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle2, RefreshCw, Calendar, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { CheckCircle2, RefreshCw, Calendar, ShieldCheck, ArrowLeft } from "lucide-react";
 import { useApiQuery } from "@/hooks";
 import { apiClient, ApiClientError } from "@/lib/api/client";
-import { SUBSCRIPTION_STATUS_META } from "@/lib/constants";
+import { APP_ROUTES, SUBSCRIPTION_STATUS_META } from "@/lib/constants";
 import { formatCurrency, formatJalaliDate, formatNumberFa } from "@/lib/utils";
-import { Badge, Button, Card, EmptyState, PageHeader, PageSkeleton, ProgressBar, useToast } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Modal,
+  PageHeader,
+  PageSkeleton,
+  ProgressBar,
+  useToast,
+} from "@/components/ui";
 import type { AthleteDashboardSummary, WorkoutPackage } from "@/types";
 
 export default function AthleteSubscriptionPage() {
   const toast = useToast();
   const summaryQuery = useApiQuery<AthleteDashboardSummary>("/api/dashboard/summary");
   const packagesQuery = useApiQuery<WorkoutPackage[]>("/api/packages");
-  const [buyingId, setBuyingId] = useState<string | null>(null);
+
+  const [selectedPkg, setSelectedPkg] = useState<WorkoutPackage | null>(null);
+  const [trackingCode, setTrackingCode] = useState("");
+  const [note, setNote] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (summaryQuery.isLoading || packagesQuery.isLoading) return <PageSkeleton />;
   const member = summaryQuery.data?.member;
@@ -22,23 +37,30 @@ export default function AthleteSubscriptionPage() {
   if (!member) return <EmptyState title="اطلاعات اشتراک یافت نشد" />;
   const subMeta = SUBSCRIPTION_STATUS_META[member.status];
 
-  const handleRenewPackage = async (pkg: WorkoutPackage) => {
-    setBuyingId(pkg.id);
+  const handleSubmitRenewal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPkg) return;
+    setIsSubmitting(true);
     try {
       await apiClient.post(`/api/members/${member.id}/renew`, {
-        packageId: pkg.id,
-        addedDays: pkg.durationDays,
-        amount: pkg.priceAmount,
-        method: "درگاه آنلاین",
-        markPaid: true,
-        description: `تمدید آنلاین پکیج ${pkg.sportName} (${pkg.packageType}) — ${pkg.duration}`,
+        packageId: selectedPkg.id,
+        method: "کارت‌به‌کارت",
+        trackingCode: trackingCode.trim() || undefined,
+        description: note.trim() || undefined,
       });
-      toast.success(`پکیج «${pkg.title || pkg.sportName}» با موفقیت فعال و فاکتور صادر شد!`);
+      toast.success(
+        trackingCode.trim().length >= 4
+          ? "درخواست تمدید و کد پیگیری ثبت شد؛ پس از تایید مدیر اشتراک فعال می‌شود."
+          : "فاکتور تمدید صادر شد! پس از واریز، کد پیگیری را در صفحه فاکتورها ثبت کنید."
+      );
+      setSelectedPkg(null);
+      setTrackingCode("");
+      setNote("");
       await summaryQuery.refetch();
     } catch (err) {
-      toast.error(err instanceof ApiClientError ? err.message : "خطا در تمدید اشتراک.");
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در ثبت درخواست تمدید.");
     } finally {
-      setBuyingId(null);
+      setIsSubmitting(false);
     }
   };
 
@@ -46,7 +68,14 @@ export default function AthleteSubscriptionPage() {
     <div className="space-y-6">
       <PageHeader
         title="اشتراک فعلی و تمدید پکیج"
-        description="اعتبار اشتراک خود را بررسی کنید و به‌صورت آنلاین پکیج جدید یا تمدید ثبت نمایید."
+        description="اعتبار اشتراک خود را بررسی کنید و درخواست تمدید پکیج جدید ثبت نمایید (فعال‌سازی پس از تایید پرداخت توسط مدیر)."
+        actions={
+          <Link href={APP_ROUTES.athlete.payments}>
+            <Button variant="secondary" leftIcon={<ArrowLeft className="w-4 h-4" />}>
+              مشاهده فاکتورها
+            </Button>
+          </Link>
+        }
       />
 
       <Card variant="gradient" className="space-y-5">
@@ -75,7 +104,7 @@ export default function AthleteSubscriptionPage() {
       </Card>
 
       <div className="space-y-3">
-        <h3 className="text-base font-black text-primary">انتخاب و تمدید پکیج‌های موجود</h3>
+        <h3 className="text-base font-black text-primary">انتخاب و درخواست تمدید پکیج</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {activePackages.map((pkg) => (
             <div key={pkg.id} className="card-gradient rounded-3xl p-6 flex flex-col justify-between gap-5">
@@ -100,16 +129,61 @@ export default function AthleteSubscriptionPage() {
 
               <Button
                 className="w-full"
-                isLoading={buyingId === pkg.id}
-                onClick={() => handleRenewPackage(pkg)}
+                onClick={() => setSelectedPkg(pkg)}
                 leftIcon={<RefreshCw className="w-4 h-4" />}
               >
-                انتخاب و تمدید (شبیه‌ساز پرداخت)
+                ثبت درخواست تمدید
               </Button>
             </div>
           ))}
         </div>
       </div>
+
+      <Modal
+        isOpen={Boolean(selectedPkg)}
+        onClose={() => setSelectedPkg(null)}
+        title="ثبت درخواست تمدید اشتراک"
+        subtitle={selectedPkg ? `${selectedPkg.title || selectedPkg.sportName} — ${formatCurrency(selectedPkg.priceAmount)}` : undefined}
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setSelectedPkg(null)}>انصراف</Button>
+            <Button type="submit" form="renew-request-form" isLoading={isSubmitting}>
+              ثبت فاکتور تمدید
+            </Button>
+          </>
+        }
+      >
+        <form id="renew-request-form" onSubmit={handleSubmitRenewal} className="space-y-4">
+          <div className="p-3.5 rounded-2xl bg-info/10 border border-info/30 text-xs text-text-body leading-relaxed">
+            پس از ثبت این فرم، فاکتور رسمی با مبلغ واقعی پکیج صادر می‌شود. اشتراک شما پس از تایید
+            پرداخت توسط مدیر باشگاه به‌صورت خودکار تمدید خواهد شد.
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-text-subtle block">
+              کد پیگیری کارت‌به‌کارت (اختیاری — اگر همین حالا واریز کرده‌اید)
+            </label>
+            <input
+              type="text"
+              dir="ltr"
+              value={trackingCode}
+              onChange={(e) => setTrackingCode(e.target.value)}
+              placeholder="مثلاً 123456789012"
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm font-mono text-left text-text-body outline-none focus:border-primary"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold text-text-subtle block">توضیحات (اختیاری)</label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="مثلاً واریز از کارت به نام ..."
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 text-sm text-text-body outline-none focus:border-primary"
+            />
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

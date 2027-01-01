@@ -4,6 +4,7 @@ import type {
   PaymentCategory,
   PaymentMethod,
   PaymentStatus,
+  PaymentTransactionType,
   SessionStatus,
   SubscriptionStatus,
 } from "@/types";
@@ -39,12 +40,25 @@ export const SUBSCRIPTION_STATUS_META: Record<
 
 export const PAYMENT_STATUS_META: Record<
   PaymentStatus,
-  { label: string; variant: "success" | "warning" | "danger" | "neutral" }
+  { label: string; variant: "success" | "warning" | "danger" | "neutral" | "info" }
 > = {
   PAID: { label: "پرداخت‌شده", variant: "success" },
   PENDING: { label: "در انتظار پرداخت", variant: "warning" },
+  AWAITING_APPROVAL: { label: "در انتظار تایید مدیر", variant: "info" },
   OVERDUE: { label: "معوق / سررسید گذشته", variant: "danger" },
-  REFUNDED: { label: "بازگشت‌داده‌شده", variant: "neutral" },
+  REFUNDED: { label: "استردادشده", variant: "neutral" },
+  CANCELLED: { label: "لغوشده", variant: "neutral" },
+};
+
+export const PAYMENT_TX_TYPE_META: Record<
+  PaymentTransactionType,
+  { label: string; variant: "success" | "warning" | "danger" | "neutral" | "info" }
+> = {
+  CHARGE: { label: "صدور بدهی", variant: "info" },
+  PAYMENT: { label: "دریافت وجه", variant: "success" },
+  REFUND: { label: "استرداد وجه", variant: "danger" },
+  ADJUSTMENT: { label: "اصلاح حساب", variant: "warning" },
+  REVERSAL: { label: "برگشت تراکنش", variant: "neutral" },
 };
 
 export const SESSION_STATUS_META: Record<

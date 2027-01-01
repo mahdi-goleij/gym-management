@@ -1,6 +1,17 @@
-import crypto from "crypto";
-import { readDb, mutateDb } from "./db";
-import type { DatabaseSchema } from "./seed";
+import { prisma } from "./prisma";
+import {
+  mapMember,
+  mapPackage,
+  mapPayment,
+  mapPayout,
+  mapPlan,
+  mapProgress,
+  mapSession,
+  mapSettings,
+  mapTrainer,
+} from "./mappers";
+import { makeId, syncOverdueInvoices } from "./finance";
+import { getRelativeJalaliMonthLabel, todayIso } from "@/lib/utils";
 import type {
   BodyProgress,
   ClubSettings,
@@ -8,68 +19,60 @@ import type {
   Member,
   Payment,
   SportOrTypeItem,
-  StoredUser,
   Trainer,
   TrainerPayout,
   TrainingSession,
   WorkoutPackage,
   WorkoutPlan,
 } from "@/types";
-import { computeSubscriptionStatus, diffDaysFromToday, getRelativeJalaliMonthLabel, todayIso } from "@/lib/utils";
 
-export function makeId(prefix: string): string {
-  return `${prefix}-${crypto.randomBytes(4).toString("hex")}`;
-}
+export { makeId };
 
-export function generateInvoiceNumber(db: DatabaseSchema): string {
-  const seq = 1001 + db.payments.length;
-  return `INV-1405-${seq}`;
-}
+export async function computeFinanceSummaryFromDb(): Promise<FinanceSummary> {
+  await syncOverdueInvoices();
 
-/**
- * به‌روزرسانی خودکار daysRemaining و status هر عضو هنگام خواندن
- */
-export function refreshMemberStatus(member: Member, warningDays = 7): Member {
-  const days = Math.max(0, diffDaysFromToday(member.endDate));
-  return {
-    ...member,
-    daysRemaining: days,
-    status: computeSubscriptionStatus(days, warningDays),
-  };
-}
+  const [payments, payouts] = await Promise.all([
+    prisma.payment.findMany(),
+    prisma.trainerPayout.findMany(),
+  ]);
 
-export function computeFinanceSummary(db: DatabaseSchema): FinanceSummary {
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth();
 
-  const isSameMonth = (iso?: string) => {
+  const isSameMonth = (iso?: string | null) => {
     if (!iso) return false;
     const d = new Date(iso);
-    return d.getFullYear() === currentYear && d.getMonth() === currentMonth;
+    return !Number.isNaN(d.getTime()) && d.getFullYear() === currentYear && d.getMonth() === currentMonth;
   };
 
-  const paidPayments = db.payments.filter((p) => p.status === "PAID");
-  const monthRevenue = paidPayments
+  // فقط مبالغ واقعی دریافت‌شده روی فاکتورهای غیرلغو/غیراستردادی
+  const activeWithPayments = payments.filter(
+    (p) => p.status !== "REFUNDED" && p.status !== "CANCELLED" && p.paidAmount > 0
+  );
+  const paidInvoices = payments.filter((p) => p.status === "PAID");
+
+  const monthRevenue = activeWithPayments
     .filter((p) => isSameMonth(p.paidAt || p.createdAt))
-    .reduce((acc, p) => acc + p.finalAmount, 0);
-  const totalRevenue = paidPayments.reduce((acc, p) => acc + p.finalAmount, 0);
+    .reduce((acc, p) => acc + p.paidAmount, 0);
 
-  const pendingAmount = db.payments
-    .filter((p) => p.status === "PENDING" || p.status === "OVERDUE")
-    .reduce((acc, p) => acc + p.finalAmount, 0);
+  const totalRevenue = activeWithPayments.reduce((acc, p) => acc + p.paidAmount, 0);
 
-  const overdueCount = db.payments.filter((p) => p.status === "OVERDUE").length;
+  const pendingAmount = payments
+    .filter((p) => p.status === "PENDING" || p.status === "OVERDUE" || p.status === "AWAITING_APPROVAL")
+    .reduce((acc, p) => acc + Math.max(0, p.finalAmount - p.paidAmount), 0);
 
-  const monthExpenses = db.payouts
+  const overdueCount = payments.filter((p) => p.status === "OVERDUE").length;
+  const awaitingApprovalCount = payments.filter((p) => p.status === "AWAITING_APPROVAL").length;
+
+  const monthExpenses = payouts
     .filter((po) => po.status === "PAID" && isSameMonth(po.paidAt || po.createdAt))
     .reduce((acc, po) => acc + po.totalAmount, 0);
 
-  const pendingPayoutsTotal = db.payouts
+  const pendingPayoutsTotal = payouts
     .filter((po) => po.status === "PENDING")
     .reduce((acc, po) => acc + po.totalAmount, 0);
 
-  // سری ۶ ماه اخیر
   const monthlySeries = Array.from({ length: 6 }, (_, idx) => {
     const monthsAgo = 5 - idx;
     const target = new Date();
@@ -78,17 +81,18 @@ export function computeFinanceSummary(db: DatabaseSchema): FinanceSummary {
     const ty = target.getFullYear();
     const tm = target.getMonth();
 
-    const rev = paidPayments
+    const rev = activeWithPayments
       .filter((p) => {
         const d = new Date(p.paidAt || p.createdAt);
-        return d.getFullYear() === ty && d.getMonth() === tm;
+        return !Number.isNaN(d.getTime()) && d.getFullYear() === ty && d.getMonth() === tm;
       })
-      .reduce((sum, p) => sum + p.finalAmount, 0);
+      .reduce((sum, p) => sum + p.paidAmount, 0);
 
-    const exp = db.payouts
+    const exp = payouts
       .filter((po) => {
+        if (po.status !== "PAID") return false;
         const d = new Date(po.paidAt || po.createdAt);
-        return d.getFullYear() === ty && d.getMonth() === tm;
+        return !Number.isNaN(d.getTime()) && d.getFullYear() === ty && d.getMonth() === tm;
       })
       .reduce((sum, po) => sum + po.totalAmount, 0);
 
@@ -105,8 +109,8 @@ export function computeFinanceSummary(db: DatabaseSchema): FinanceSummary {
     prevMonthRev > 0 ? Number((((monthRevenue - prevMonthRev) / prevMonthRev) * 100).toFixed(1)) : 0;
 
   const categoryMap = new Map<string, number>();
-  for (const p of paidPayments) {
-    categoryMap.set(p.category, (categoryMap.get(p.category) || 0) + p.finalAmount);
+  for (const p of activeWithPayments) {
+    categoryMap.set(p.category, (categoryMap.get(p.category) || 0) + p.paidAmount);
   }
   const categoryBreakdown = Array.from(categoryMap.entries()).map(([name, value]) => ({ name, value }));
 
@@ -115,9 +119,10 @@ export function computeFinanceSummary(db: DatabaseSchema): FinanceSummary {
     totalRevenue,
     pendingAmount,
     overdueCount,
+    awaitingApprovalCount,
     monthExpenses,
     netProfit: monthRevenue - monthExpenses,
-    paidInvoicesCount: paidPayments.length,
+    paidInvoicesCount: paidInvoices.length,
     pendingPayoutsTotal,
     revenueGrowthPercent,
     monthlySeries,
@@ -126,107 +131,192 @@ export function computeFinanceSummary(db: DatabaseSchema): FinanceSummary {
 }
 
 export const repository = {
-  // ===== Users =====
-  async findUserByPhone(phone: string): Promise<StoredUser | undefined> {
-    const db = await readDb();
-    return db.users.find((u) => u.phone === phone);
-  },
-
-  async findUserById(id: string): Promise<StoredUser | undefined> {
-    const db = await readDb();
-    return db.users.find((u) => u.id === id);
-  },
-
-  // ===== Settings =====
   async getSettings(): Promise<ClubSettings> {
-    const db = await readDb();
-    return db.settings;
+    const row = await prisma.clubSettings.findUnique({ where: { id: "default" } });
+    if (!row) {
+      const created = await prisma.clubSettings.create({
+        data: {
+          id: "default",
+          name: "باشگاه ورزشی مانا",
+          branchName: "شعبه مرکزی",
+          phone: "021-88000000",
+          address: "تهران",
+          workingHours: "۰۶:۰۰ الی ۲۳:۰۰",
+          currencyLabel: "تومان",
+          autoReminderDays: 7,
+          updatedAt: todayIso(),
+        },
+      });
+      return mapSettings(created);
+    }
+    return mapSettings(row);
   },
 
   async updateSettings(patch: Omit<ClubSettings, "updatedAt">): Promise<ClubSettings> {
-    return mutateDb((db) => {
-      db.settings = { ...patch, updatedAt: todayIso() };
-      return db.settings;
+    const updated = await prisma.clubSettings.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        name: patch.name,
+        branchName: patch.branchName,
+        phone: patch.phone,
+        address: patch.address,
+        instagram: patch.instagram || null,
+        workingHours: patch.workingHours,
+        currencyLabel: patch.currencyLabel,
+        autoReminderDays: patch.autoReminderDays,
+        buffet: patch.features.buffet,
+        lockers: patch.features.lockers,
+        smsReminders: patch.features.smsReminders,
+        privateCoach: patch.features.privateCoach,
+        onlinePayment: patch.features.onlinePayment,
+        updatedAt: todayIso(),
+      },
+      update: {
+        name: patch.name,
+        branchName: patch.branchName,
+        phone: patch.phone,
+        address: patch.address,
+        instagram: patch.instagram || null,
+        workingHours: patch.workingHours,
+        currencyLabel: patch.currencyLabel,
+        autoReminderDays: patch.autoReminderDays,
+        buffet: patch.features.buffet,
+        lockers: patch.features.lockers,
+        smsReminders: patch.features.smsReminders,
+        privateCoach: patch.features.privateCoach,
+        onlinePayment: patch.features.onlinePayment,
+        updatedAt: todayIso(),
+      },
     });
+    return mapSettings(updated);
   },
 
-  // ===== Sports & Package Types =====
   async getSportsAndTypes(): Promise<{ sports: SportOrTypeItem[]; packageTypes: SportOrTypeItem[] }> {
-    const db = await readDb();
-    return { sports: db.sports, packageTypes: db.packageTypes };
+    const [sports, packageTypes] = await Promise.all([
+      prisma.sport.findMany({ orderBy: { sortOrder: "asc" } }),
+      prisma.packageType.findMany({ orderBy: { sortOrder: "asc" } }),
+    ]);
+    return {
+      sports: sports.map((s) => ({ id: s.id, name: s.name, active: s.active })),
+      packageTypes: packageTypes.map((p) => ({ id: p.id, name: p.name, active: p.active })),
+    };
   },
 
   async saveSportsAndTypes(data: { sports?: SportOrTypeItem[]; packageTypes?: SportOrTypeItem[] }) {
-    return mutateDb((db) => {
-      if (data.sports) db.sports = data.sports;
-      if (data.packageTypes) db.packageTypes = data.packageTypes;
-      return { sports: db.sports, packageTypes: db.packageTypes };
+    return prisma.$transaction(async (tx) => {
+      if (data.sports) {
+        await tx.sport.deleteMany();
+        for (let i = 0; i < data.sports.length; i++) {
+          const item = data.sports[i];
+          await tx.sport.create({
+            data: { id: item.id, name: item.name, active: item.active, sortOrder: i },
+          });
+        }
+      }
+      if (data.packageTypes) {
+        await tx.packageType.deleteMany();
+        for (let i = 0; i < data.packageTypes.length; i++) {
+          const item = data.packageTypes[i];
+          await tx.packageType.create({
+            data: { id: item.id, name: item.name, active: item.active, sortOrder: i },
+          });
+        }
+      }
+      const [sports, packageTypes] = await Promise.all([
+        tx.sport.findMany({ orderBy: { sortOrder: "asc" } }),
+        tx.packageType.findMany({ orderBy: { sortOrder: "asc" } }),
+      ]);
+      return {
+        sports: sports.map((s) => ({ id: s.id, name: s.name, active: s.active })),
+        packageTypes: packageTypes.map((p) => ({ id: p.id, name: p.name, active: p.active })),
+      };
     });
   },
 
-  // ===== Packages =====
   async getPackages(): Promise<WorkoutPackage[]> {
-    const db = await readDb();
-    return db.packages;
+    const rows = await prisma.workoutPackage.findMany({ orderBy: { createdAt: "desc" } });
+    return rows.map(mapPackage);
   },
 
-  // ===== Trainers =====
-  async getTrainers(): Promise<Trainer[]> {
-    const db = await readDb();
-    return db.trainers.map((t) => ({
-      ...t,
-      activeAthletesCount: db.members.filter((m) => m.trainerId === t.id).length,
-    }));
+  async getTrainers(options?: { redactSensitive?: boolean; viewerTrainerId?: string }): Promise<Trainer[]> {
+    const [rows, counts] = await Promise.all([
+      prisma.trainer.findMany({ orderBy: { joinDate: "desc" } }),
+      prisma.member.groupBy({
+        by: ["trainerId"],
+        _count: { _all: true },
+        where: { trainerId: { not: null } },
+      }),
+    ]);
+    const countMap = new Map<string, number>();
+    for (const c of counts) {
+      if (c.trainerId) countMap.set(c.trainerId, c._count._all);
+    }
+    return rows.map((row) => {
+      const redact =
+        options?.redactSensitive === true && row.id !== options?.viewerTrainerId;
+      return mapTrainer(row, countMap.get(row.id) ?? 0, { redactSensitive: redact });
+    });
   },
 
-  // ===== Members =====
   async getMembers(): Promise<Member[]> {
-    const db = await readDb();
-    const warningDays = db.settings.autoReminderDays || 7;
-    return db.members.map((m) => refreshMemberStatus(m, warningDays));
+    const [settings, rows] = await Promise.all([
+      this.getSettings(),
+      prisma.member.findMany({
+        include: { trainer: { select: { fullName: true } } },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+    return rows.map((m) => mapMember(m, settings.autoReminderDays || 7));
   },
 
-  // ===== Finance =====
   async getPayments(): Promise<Payment[]> {
-    const db = await readDb();
-    return [...db.payments].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    await syncOverdueInvoices();
+    const rows = await prisma.payment.findMany({
+      include: { transactions: { orderBy: { createdAt: "asc" } } },
+      orderBy: [{ createdAt: "desc" }, { invoiceNumber: "desc" }],
+    });
+    return rows.map(mapPayment);
   },
 
   async getPayouts(): Promise<TrainerPayout[]> {
-    const db = await readDb();
-    return [...db.payouts].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const rows = await prisma.trainerPayout.findMany({
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(mapPayout);
   },
 
   async getFinanceSummary(): Promise<FinanceSummary> {
-    const db = await readDb();
-    return computeFinanceSummary(db);
+    return computeFinanceSummaryFromDb();
   },
 
-  // ===== Training =====
   async getPlans(filter?: { trainerId?: string; memberId?: string }): Promise<WorkoutPlan[]> {
-    const db = await readDb();
-    return db.plans.filter((p) => {
-      if (filter?.trainerId && p.trainerId !== filter.trainerId) return false;
-      if (filter?.memberId && p.memberId !== filter.memberId) return false;
-      return true;
+    const rows = await prisma.workoutPlan.findMany({
+      where: {
+        ...(filter?.trainerId ? { trainerId: filter.trainerId } : {}),
+        ...(filter?.memberId ? { memberId: filter.memberId } : {}),
+      },
+      orderBy: { updatedAt: "desc" },
     });
+    return rows.map(mapPlan);
   },
 
   async getSessions(filter?: { trainerId?: string; memberId?: string }): Promise<TrainingSession[]> {
-    const db = await readDb();
-    return db.sessions
-      .filter((s) => {
-        if (filter?.trainerId && s.trainerId !== filter.trainerId) return false;
-        if (filter?.memberId && s.memberId !== filter.memberId) return false;
-        return true;
-      })
-      .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+    const rows = await prisma.trainingSession.findMany({
+      where: {
+        ...(filter?.trainerId ? { trainerId: filter.trainerId } : {}),
+        ...(filter?.memberId ? { memberId: filter.memberId } : {}),
+      },
+      orderBy: [{ date: "asc" }, { startTime: "asc" }],
+    });
+    return rows.map(mapSession);
   },
 
-  async getProgress(memberId: string): Promise<BodyProgress[]> {
-    const db = await readDb();
-    return db.progress
-      .filter((r) => r.memberId === memberId)
-      .sort((a, b) => a.date.localeCompare(b.date));
+  async getProgress(memberId?: string): Promise<BodyProgress[]> {
+    const rows = await prisma.bodyProgress.findMany({
+      where: memberId ? { memberId } : undefined,
+      orderBy: { date: "asc" },
+    });
+    return rows.map(mapProgress);
   },
 };
