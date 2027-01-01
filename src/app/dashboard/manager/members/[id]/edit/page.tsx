@@ -1,69 +1,58 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter, useParams } from "next/navigation";
-import { Member, WorkoutPackage } from "@/types/manager";
-import EditMemberForm from "@/components/dashboard/members/EditMemberForm";
+import React from "react";
+import { useParams, useRouter } from "next/navigation";
+import { useApiQuery } from "@/hooks";
+import { apiClient, ApiClientError } from "@/lib/api/client";
+import { APP_ROUTES } from "@/lib/constants";
+import type { MemberFormValues } from "@/lib/validators";
+import { Button, EmptyState, PageSkeleton, useToast } from "@/components/ui";
+import { MemberForm } from "@/components/features/manager/MemberForm";
+import type { Member, SportOrTypeItem, Trainer, WorkoutPackage } from "@/types";
 
 export default function EditMemberPage() {
   const router = useRouter();
-  const params = useParams();
-  
-  // لغو انکودینگ URL برای آیدی‌هایی که کاراکترهای خاص دارند
-  const rawId = params?.id as string;
-  const memberId = rawId ? decodeURIComponent(rawId) : "";
+  const params = useParams<{ id: string }>();
+  const toast = useToast();
+  const id = params?.id ? decodeURIComponent(params.id) : "";
 
-  const [membersList] = useState<Member[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_members");
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) { console.error(e); }
-      }
-    }
-    return [];
-  });
+  const memberQuery = useApiQuery<Member>(id ? `/api/members/${id}` : null);
+  const sportsQuery = useApiQuery<{ sports: SportOrTypeItem[] }>("/api/sports-types");
+  const packagesQuery = useApiQuery<WorkoutPackage[]>("/api/packages");
+  const trainersQuery = useApiQuery<Trainer[]>("/api/trainers");
 
-  const [packagesList] = useState<WorkoutPackage[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_workout_packages");
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) { console.error(e); }
-      }
-    }
-    return [];
-  });
+  if (memberQuery.isLoading || sportsQuery.isLoading || packagesQuery.isLoading || trainersQuery.isLoading) {
+    return <PageSkeleton />;
+  }
 
-  // پیدا کردن عضو با مقایسه رشته‌ای ایمن
-  const memberToEdit = membersList.find((m) => String(m.id) === String(memberId));
-
-  const handleUpdateMember = (updatedMember: Member) => {
-    const updatedList = membersList.map((m) => 
-      String(m.id) === String(updatedMember.id) ? updatedMember : m
-    );
-    localStorage.setItem("mana_members", JSON.stringify(updatedList));
-    router.push("/dashboard/manager/members");
-  };
-
-  if (!memberToEdit) {
+  if (!memberQuery.data) {
     return (
-      <div className="p-8 text-center space-y-4 bg-[#1d2028] rounded-3xl border border-[#3f4454] max-w-md mx-auto my-12 shadow-2xl" dir="rtl">
-        <p className="text-red-400 font-bold text-sm">ورزشکار مورد نظر یافت نشد!</p>
-        <button
-          onClick={() => router.push("/dashboard/manager/members")}
-          className="px-5 py-2.5 rounded-2xl bg-[#b4fe6e] text-[#23262f] font-black text-xs cursor-pointer shadow-lg hover:opacity-95 transition-all"
-        >
-          بازگشت به لیست اعضا
-        </button>
-      </div>
+      <EmptyState
+        title="ورزشکار مورد نظر یافت نشد"
+        action={<Button onClick={() => router.push(APP_ROUTES.manager.members)}>بازگشت به لیست اعضا</Button>}
+      />
     );
   }
 
+  const handleSubmit = async (values: MemberFormValues) => {
+    try {
+      await apiClient.patch(`/api/members/${id}`, values);
+      toast.success("اطلاعات ورزشکار به‌روزرسانی شد.");
+      router.push(APP_ROUTES.manager.members);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در ویرایش ورزشکار.");
+    }
+  };
+
   return (
-    <EditMemberForm
-      memberToEdit={memberToEdit}
-      packagesList={packagesList}
-      onUpdateMember={handleUpdateMember}
-      onCancel={() => router.push("/dashboard/manager/members")}
+    <MemberForm
+      mode="edit"
+      initialMember={memberQuery.data}
+      sports={sportsQuery.data?.sports || []}
+      packages={packagesQuery.data || []}
+      trainers={trainersQuery.data || []}
+      onSubmit={handleSubmit}
+      onCancel={() => router.push(APP_ROUTES.manager.members)}
     />
   );
 }

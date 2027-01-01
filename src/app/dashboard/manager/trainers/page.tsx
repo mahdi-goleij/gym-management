@@ -1,309 +1,284 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { UserCheck, Search, Trash2, Edit3, ShieldCheck, ShieldAlert, Eye } from "lucide-react";
-import { Trainer } from "@/types/manager";
-import DeleteConfirmModal from "@/components/dashboard/members/DeleteConfirmModal";
-import ManageTrainerModal from "@/components/dashboard/trainers/ManageTrainerModal";
-import styles from "@/app/dashboard/manager/Pagination.module.css";
+import { useApiQuery, useDebounce, usePagination } from "@/hooks";
+import { apiClient, ApiClientError } from "@/lib/api/client";
+import { APP_ROUTES } from "@/lib/constants";
+import { formatCurrency, formatJalaliDate, formatNumberFa, normalizeForSearch } from "@/lib/utils";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  Modal,
+  PageHeader,
+  PageSkeleton,
+  Pagination,
+  useToast,
+} from "@/components/ui";
+import type { SportOrTypeItem, Trainer } from "@/types";
 
 export default function TrainersPage() {
   const router = useRouter();
+  const toast = useToast();
+  const trainersQuery = useApiQuery<Trainer[]>("/api/trainers");
+  const sportsQuery = useApiQuery<{ sports: SportOrTypeItem[] }>("/api/sports-types");
 
-  const [trainers, setTrainers] = useState<Trainer[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_trainers");
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) { console.error(e); }
-      }
-    }
-    return [
-      {
-        id: "tr-1",
-        fullName: "استاد علی علوی",
-        mobile: "09123333333",
-        nationalId: "0011223344",
-        specialty: "بدنسازی",
-        contractType: "درصدی",
-        status: "active",
-        joinDate: "۱۴۰۲/۰۵/۱۰",
-      },
-    ];
-  });
-
-  const [searchTerm, setSearchTerm] = useState("");
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search, 200);
   const [specialtyFilter, setSpecialtyFilter] = useState("ALL");
   const [contractFilter, setContractFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [selected, setSelected] = useState<Trainer | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Trainer | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
 
-  const [page, setPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(5);
+  const trainers = useMemo(() => trainersQuery.data || [], [trainersQuery.data]);
+  const sports = useMemo(
+    () => (sportsQuery.data?.sports || []).filter((s) => s.active).map((s) => s.name),
+    [sportsQuery.data]
+  );
 
-  const [trainerToDelete, setTrainerToDelete] = useState<Trainer | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [selectedTrainerForModal, setSelectedTrainerForModal] = useState<Trainer | null>(null);
+  const filtered = useMemo(() => {
+    const q = normalizeForSearch(debouncedSearch);
+    return trainers.filter((t) => {
+      const matchesQ =
+        !q ||
+        normalizeForSearch(t.fullName).includes(q) ||
+        normalizeForSearch(t.mobile).includes(q);
+      const matchesSpec = specialtyFilter === "ALL" || t.specialty === specialtyFilter;
+      const matchesContract = contractFilter === "ALL" || t.contractType === contractFilter;
+      const matchesStatus = statusFilter === "ALL" || t.status === statusFilter;
+      return matchesQ && matchesSpec && matchesContract && matchesStatus;
+    });
+  }, [trainers, debouncedSearch, specialtyFilter, contractFilter, statusFilter]);
 
-  const sportsList = (() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_sports_list_obj");
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            return parsed
-              .filter((s: { active: boolean; name: string }) => s.active)
-              .map((s: { name: string }) => s.name);
-          }
-        } catch (e) { console.error(e); }
-      }
-    }
-    return ["بدنسازی", "فیتنس", "کراس‌فیت", "یوگا"];
-  })();
+  const pagination = usePagination(filtered, 6);
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("mana_trainers", JSON.stringify(trainers));
-    }
-  }, [trainers]);
-
-  const handleToggleStatus = (id: string) => {
-    setTrainers(
-      trainers.map((t) =>
-        t.id === id ? { ...t, status: t.status === "active" ? "inactive" : "active" } : t
-      )
-    );
-    if (selectedTrainerForModal && selectedTrainerForModal.id === id) {
-      setSelectedTrainerForModal(prev => prev ? { ...prev, status: prev.status === "active" ? "inactive" : "active" } : null);
+  const handleToggleStatus = async (trainer: Trainer) => {
+    const nextStatus = trainer.status === "active" ? "inactive" : "active";
+    try {
+      await apiClient.patch(`/api/trainers/${trainer.id}`, { status: nextStatus });
+      toast.success("وضعیت مربی تغییر یافت.");
+      await trainersQuery.refetch();
+      if (selected?.id === trainer.id) setSelected({ ...trainer, status: nextStatus });
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در تغییر وضعیت.");
     }
   };
 
-  const handleConfirmDelete = () => {
-    if (trainerToDelete) {
-      setTrainers(trainers.filter((t) => t.id !== trainerToDelete.id));
-      setIsDeleteModalOpen(false);
-      setTrainerToDelete(null);
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setIsBusy(true);
+    try {
+      await apiClient.delete(`/api/trainers/${deleteTarget.id}`);
+      toast.success("مربی حذف شد.");
+      setDeleteTarget(null);
+      await trainersQuery.refetch();
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در حذف مربی.");
+    } finally {
+      setIsBusy(false);
     }
   };
 
-  const normalizeDigitsAndText = (text?: string) => {
-    if (!text) return "";
-    return text
-      .toLowerCase()
-      .trim()
-      .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)))
-      .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
-  };
-
-  const filteredTrainers = trainers.filter((t) => {
-    const query = normalizeDigitsAndText(searchTerm);
-    const normalizedName = normalizeDigitsAndText(t.fullName);
-    const normalizedPhone = normalizeDigitsAndText(t.mobile);
-
-    const matchesSearch = !query || normalizedName.includes(query) || normalizedPhone.includes(query);
-    const matchesSpecialty = specialtyFilter === "ALL" || t.specialty === specialtyFilter;
-    const matchesContract = contractFilter === "ALL" || t.contractType === contractFilter;
-    const matchesStatus = statusFilter === "ALL" || t.status === statusFilter;
-
-    return matchesSearch && matchesSpecialty && matchesContract && matchesStatus;
-  });
-
-  const totalPages = Math.ceil(filteredTrainers.length / itemsPerPage) || 1;
-  const startIndex = (page - 1) * itemsPerPage;
-  const currentTrainers = filteredTrainers.slice(startIndex, startIndex + itemsPerPage);
+  if (trainersQuery.isLoading) return <PageSkeleton />;
 
   return (
-    <div className="p-5 sm:p-6 lg:p-8 rounded-3xl bg-[#1d2028] border border-[#3f4454] shadow-xl space-y-6" dir="rtl">
-      
-      <DeleteConfirmModal
-        isOpen={isDeleteModalOpen}
-        memberName={trainerToDelete?.fullName || ""}
-        onClose={() => setIsDeleteModalOpen(false)}
-        onConfirm={handleConfirmDelete}
+    <div className="space-y-6">
+      <PageHeader
+        title="مدیریت مربیان باشگاه"
+        description="مشاهده اساتید، نوع قرارداد، درصد پورسانت و تعداد شاگردان فعال"
+        actions={
+          <Link href={APP_ROUTES.manager.trainerCreate}>
+            <Button leftIcon={<UserCheck className="w-4 h-4" />}>افزودن مربی جدید</Button>
+          </Link>
+        }
       />
 
-      <ManageTrainerModal
-        isOpen={Boolean(selectedTrainerForModal)}
-        trainer={selectedTrainerForModal}
-        onClose={() => setSelectedTrainerForModal(null)}
-        onToggleStatus={handleToggleStatus}
-      />
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h3 className="text-xl font-black text-[#b4fe6e]">مدیریت مربیان باشگاه</h3>
-          <p className="text-xs text-[#8da963] mt-1">مشاهده و مدیریت اساتید و مربیان مجموعه</p>
-        </div>
-
-        <button 
-          type="button"
-          onClick={() => router.push("/dashboard/manager/trainers/create")}
-          style={{ backgroundColor: "#b4fe6e", color: "#23262f" }} 
-          className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl font-black text-sm shadow-lg hover:opacity-95 transition-all cursor-pointer border-0 shrink-0"
-        >
-          <UserCheck className="w-4 h-4" />
-          افزودن مربی جدید
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="relative w-full">
-          <input
-            type="text"
-            placeholder="جستجو نام یا شماره همراه..."
-            value={searchTerm}
-            onChange={(e) => { setSearchTerm(e.target.value); setPage(1); }}
-            className="w-full bg-[#23262f] border border-[#3f4454] rounded-2xl px-4 py-2.5 text-sm text-[#b4fe6e] placeholder:text-[#8da963]/50 focus:outline-none focus:border-[#b4fe6e] shadow-inner"
-          />
-          <Search className="w-4 h-4 text-[#8da963] absolute left-3 top-1/2 -translate-y-1/2" />
-        </div>
-
-        <select
-          value={specialtyFilter}
-          onChange={(e) => { setSpecialtyFilter(e.target.value); setPage(1); }}
-          className="w-full bg-[#23262f] border border-[#3f4454] rounded-2xl px-3 py-2.5 text-xs font-bold text-[#b4fe6e] outline-none cursor-pointer focus:border-[#b4fe6e]"
-        >
-          <option value="ALL">همه رشته‌های تخصصی</option>
-          {sportsList.map((sport, idx) => (
-            <option key={idx} value={sport} className="bg-[#1d2028] text-[#b4fe6e]">
-              {sport}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={contractFilter}
-          onChange={(e) => { setContractFilter(e.target.value); setPage(1); }}
-          className="w-full bg-[#23262f] border border-[#3f4454] rounded-2xl px-3 py-2.5 text-xs font-bold text-[#b4fe6e] outline-none cursor-pointer focus:border-[#b4fe6e]"
-        >
-          <option value="ALL">همه انواع قرارداد</option>
-          <option value="درصدی" className="bg-[#1d2028] text-[#b4fe6e]">درصدی</option>
-          <option value="حقوق ثابت" className="bg-[#1d2028] text-[#b4fe6e]">حقوق ثابت</option>
-          <option value="جلسه‌ای" className="bg-[#1d2028] text-[#b4fe6e]">جلسه‌ای</option>
-        </select>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-          className="w-full bg-[#23262f] border border-[#3f4454] rounded-2xl px-3 py-2.5 text-xs font-bold text-[#b4fe6e] outline-none cursor-pointer focus:border-[#b4fe6e]"
-        >
-          <option value="ALL">همه وضعیت‌ها</option>
-          <option value="active" className="bg-[#1d2028] text-[#b4fe6e]">فقط فعال</option>
-          <option value="inactive" className="bg-[#1d2028] text-[#b4fe6e]">فقط غیرفعال</option>
-        </select>
-      </div>
-
-      <div className="w-full overflow-x-auto rounded-2xl border border-[#3f4454]/50">
-        <table className="w-full text-right border-collapse min-w-[750px]">
-          <thead>
-            <tr className="border-b border-[#3f4454] bg-[#23262f]/60 text-xs text-[#8da963]">
-              <th className="py-4 px-4 font-bold">نام مربی</th>
-              <th className="py-4 px-4 font-bold">شماره همراه</th>
-              <th className="py-4 px-4 font-bold">رشته تخصصی</th>
-              <th className="py-4 px-4 font-bold">نوع قرارداد</th>
-              <th className="py-4 px-4 font-bold">تاریخ همکاری</th>
-              <th className="py-4 px-4 font-bold">وضعیت</th>
-              <th className="py-4 px-4 font-bold text-center">عملیات</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#3f4454]/50 text-sm">
-            {currentTrainers.length > 0 ? (
-              currentTrainers.map((trainer) => (
-                <tr key={trainer.id} className="hover:bg-[#23262f]/40 transition-colors">
-                  <td className="py-4 px-4 font-bold text-[#8dfee0]">{trainer.fullName}</td>
-                  <td className="py-4 px-4 font-mono text-[#d4ff9c]" dir="ltr">{trainer.mobile}</td>
-                  <td className="py-4 px-4 text-[#d4ff9c] font-semibold">{trainer.specialty}</td>
-                  <td className="py-4 px-4">{trainer.contractType}</td>
-                  <td className="py-4 px-4 font-mono text-xs text-[#8da963]">{trainer.joinDate}</td>
-                  <td className="py-4 px-4">
-                    <span className={`px-3 py-1 rounded-full text-xs font-bold inline-flex items-center gap-1.5 ${
-                      trainer.status === "active" 
-                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" 
-                        : "bg-gray-500/10 text-gray-400 border border-gray-500/20"
-                    }`}>
-                      {trainer.status === "active" ? "فعال" : "غیرفعال"}
-                    </span>
-                  </td>
-                  <td className="py-4 px-4 text-center">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <button 
-                        type="button"
-                        onClick={() => setSelectedTrainerForModal(trainer)}
-                        className="p-2 rounded-xl bg-[#23262f] border border-[#3f4454] text-[#8dfee0] hover:border-[#8dfee0] transition-all cursor-pointer"
-                        title="مشاهده جزئیات کامل"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
-
-                      <button 
-                        type="button"
-                        onClick={() => handleToggleStatus(trainer.id)}
-                        className={`p-2 rounded-xl transition-all cursor-pointer ${
-                          trainer.status === "active" ? "bg-amber-500/10 text-amber-400 hover:bg-amber-500/20" : "bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20"
-                        }`}
-                        title={trainer.status === "active" ? "غیرفعال‌سازی" : "فعال‌سازی"}
-                      >
-                        {trainer.status === "active" ? <ShieldAlert className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
-                      </button>
-
-                      <button 
-                        type="button"
-                        onClick={() => router.push(`/dashboard/manager/trainers/${trainer.id}/edit`)}
-                        className="p-2 rounded-xl bg-[#23262f] border border-[#3f4454] text-[#b4fe6e] hover:border-[#b4fe6e] transition-all cursor-pointer"
-                        title="ویرایش مربی"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-
-                      <button 
-                        type="button"
-                        onClick={() => {
-                          setTrainerToDelete(trainer);
-                          setIsDeleteModalOpen(true);
-                        }}
-                        className="p-2 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 transition-all cursor-pointer"
-                        title="حذف مربی"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={7} className="py-10 text-center text-[#8da963] text-sm">موردی یافت نشد.</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className={styles.paginationContainer}>
-        <div className={styles.perPageSelector}>
-          <span>تعداد در صفحه:</span>
-          <select value={itemsPerPage} onChange={(e) => { setItemsPerPage(Number(e.target.value)); setPage(1); }} className={styles.perPageSelect}>
-            <option value={5}>۵ نفر</option>
-            <option value={10}>۱۰ نفر</option>
-            <option value={20}>۲۰ نفر</option>
+      <Card>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+          <div className="relative">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                pagination.resetPage();
+              }}
+              placeholder="جستجوی نام یا موبایل..."
+              className="w-full bg-background border border-border rounded-2xl px-4 py-2.5 pl-10 text-sm text-text-body placeholder:text-text-subtle/50 outline-none focus:border-primary"
+            />
+            <Search className="w-4 h-4 text-text-subtle absolute left-3.5 top-1/2 -translate-y-1/2" />
+          </div>
+          <select value={specialtyFilter} onChange={(e) => { setSpecialtyFilter(e.target.value); pagination.resetPage(); }} className="bg-background border border-border rounded-2xl px-3 py-2.5 text-xs font-bold text-primary outline-none cursor-pointer">
+            <option value="ALL">همه رشته‌های تخصصی</option>
+            {sports.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
-          <span className="text-xs text-[#8dfee0]/70 mr-2">(مجموع: {filteredTrainers.length})</span>
+          <select value={contractFilter} onChange={(e) => { setContractFilter(e.target.value); pagination.resetPage(); }} className="bg-background border border-border rounded-2xl px-3 py-2.5 text-xs font-bold text-primary outline-none cursor-pointer">
+            <option value="ALL">همه انواع قرارداد</option>
+            <option value="درصدی">درصدی</option>
+            <option value="حقوق ثابت">حقوق ثابت</option>
+            <option value="جلسه‌ای">جلسه‌ای</option>
+          </select>
+          <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); pagination.resetPage(); }} className="bg-background border border-border rounded-2xl px-3 py-2.5 text-xs font-bold text-primary outline-none cursor-pointer">
+            <option value="ALL">همه وضعیت‌ها</option>
+            <option value="active">فقط فعال</option>
+            <option value="inactive">فقط غیرفعال</option>
+          </select>
         </div>
 
-        <div className={styles.pagination}>
-          <button type="button" onClick={() => setPage(p => Math.max(p - 1, 1))} className={page === 1 ? styles.disabled : ""} disabled={page === 1}>قبلی</button>
-          {Array.from({ length: totalPages }, (_, index) => {
-            const pageNum = index + 1;
-            return (
-              <p key={pageNum} onClick={() => setPage(pageNum)} className={page === pageNum ? styles.selected : ""}>
-                {pageNum.toLocaleString('fa-IR')}
-              </p>
-            );
-          })}
-          <button type="button" onClick={() => setPage(p => Math.min(p + 1, totalPages))} className={page === totalPages ? styles.disabled : ""} disabled={page === totalPages}>بعدی</button>
+        <div className="overflow-x-auto rounded-2xl border border-border/60">
+          <table className="w-full text-right border-collapse min-w-[780px]">
+            <thead>
+              <tr className="bg-background/70 border-b border-border text-xs text-text-subtle">
+                <th className="py-3.5 px-4 font-bold">مربی</th>
+                <th className="py-3.5 px-4 font-bold">شماره همراه</th>
+                <th className="py-3.5 px-4 font-bold">تخصص</th>
+                <th className="py-3.5 px-4 font-bold">قرارداد</th>
+                <th className="py-3.5 px-4 font-bold">شاگردان</th>
+                <th className="py-3.5 px-4 font-bold">وضعیت</th>
+                <th className="py-3.5 px-4 font-bold text-center">عملیات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/50 text-xs sm:text-sm">
+              {pagination.paginatedItems.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-text-subtle">مربی یافت نشد.</td>
+                </tr>
+              ) : (
+                pagination.paginatedItems.map((t) => (
+                  <tr key={t.id} className="hover:bg-background/40 transition-colors">
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center gap-2.5">
+                        <Avatar name={t.fullName} size="sm" />
+                        <span className="font-bold text-accent-cyan">{t.fullName}</span>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 font-mono text-text-muted" dir="ltr">{t.mobile}</td>
+                    <td className="py-3.5 px-4 text-text-body">{t.specialty}</td>
+                    <td className="py-3.5 px-4 text-xs text-text-subtle">
+                      {t.contractType}
+                      {t.commissionPercent > 0 ? ` (${formatNumberFa(t.commissionPercent)}٪)` : ""}
+                    </td>
+                    <td className="py-3.5 px-4 font-bold text-primary">
+                      {formatNumberFa(t.activeAthletesCount ?? 0)} نفر
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <Badge variant={t.status === "active" ? "success" : "neutral"} dot>
+                        {t.status === "active" ? "فعال" : "غیرفعال"}
+                      </Badge>
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <Button size="icon" variant="secondary" onClick={() => setSelected(t)} title="مشاهده جزئیات">
+                          <Eye className="w-4 h-4 text-accent-cyan" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant={t.status === "active" ? "secondary" : "success"}
+                          onClick={() => handleToggleStatus(t)}
+                          title={t.status === "active" ? "غیرفعال‌سازی" : "فعال‌سازی"}
+                        >
+                          {t.status === "active" ? <ShieldAlert className="w-4 h-4 text-warning" /> : <ShieldCheck className="w-4 h-4" />}
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="secondary"
+                          onClick={() => router.push(APP_ROUTES.manager.trainerEdit(t.id))}
+                          title="ویرایش"
+                        >
+                          <Edit3 className="w-4 h-4 text-primary" />
+                        </Button>
+                        <Button size="icon" variant="danger" onClick={() => setDeleteTarget(t)} title="حذف">
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
-      </div>
 
+        <Pagination
+          page={pagination.page}
+          totalPages={pagination.totalPages}
+          totalItems={pagination.totalItems}
+          pageSize={pagination.pageSize}
+          onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
+          unitLabel="مربی"
+        />
+      </Card>
+
+      <Modal
+        isOpen={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        title={selected?.fullName}
+        subtitle="پروفایل کامل مربی"
+        size="md"
+        footer={
+          selected && (
+            <>
+              <Button variant="secondary" onClick={() => handleToggleStatus(selected)}>
+                {selected.status === "active" ? "غیرفعال‌سازی" : "فعال‌سازی"}
+              </Button>
+              <Button onClick={() => router.push(APP_ROUTES.manager.trainerEdit(selected.id))}>
+                ویرایش مربی
+              </Button>
+            </>
+          )
+        }
+      >
+        {selected && (
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">شماره همراه</span>
+              <span className="font-mono font-bold text-text-body" dir="ltr">{selected.mobile}</span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">کد ملی</span>
+              <span className="font-mono font-bold text-text-body" dir="ltr">{selected.nationalId}</span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">تخصص</span>
+              <span className="font-bold text-primary">{selected.specialty}</span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">تاریخ همکاری</span>
+              <span className="font-bold text-text-body">{formatJalaliDate(selected.joinDate)}</span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">پورسانت</span>
+              <span className="font-bold text-success">{formatNumberFa(selected.commissionPercent)}٪</span>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-background border border-border/70">
+              <span className="text-text-subtle block mb-1">حقوق پایه</span>
+              <span className="font-bold text-text-body">{formatCurrency(selected.baseSalary)}</span>
+            </div>
+            {selected.bio && (
+              <div className="p-3.5 rounded-2xl bg-background border border-border/70 col-span-2">
+                <span className="text-text-subtle block mb-1">درباره مربی</span>
+                <p className="text-text-body leading-relaxed">{selected.bio}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleDelete}
+        isLoading={isBusy}
+        description={`آیا از حذف مربی «${deleteTarget?.fullName}» مطمئن هستید؟`}
+      />
     </div>
   );
 }

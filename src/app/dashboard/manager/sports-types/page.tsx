@@ -1,345 +1,200 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import { Dumbbell, Tag, Plus, Trash2, GripVertical } from "lucide-react";
-
-interface ItemObj {
-  name: string;
-  active: boolean;
-}
+import { useApiQuery } from "@/hooks";
+import { apiClient, ApiClientError } from "@/lib/api/client";
+import { sportOrTypeSchema } from "@/lib/validators";
+import { formatNumberFa } from "@/lib/utils";
+import { Button, Card, PageHeader, PageSkeleton, Tabs, useToast } from "@/components/ui";
+import { FormInput } from "@/components/forms";
+import type { SportOrTypeItem } from "@/types";
 
 export default function SportsAndTypesPage() {
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<"sports" | "types">("sports");
-
-  // لیست رشته‌های ورزشی با وضعیت فعال/غیرفعال
-  const [sportsList, setSportsList] = useState<ItemObj[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_sports_list_obj");
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      // انتقال از ساختار قدیمی رشته‌های متنی (در صورت وجود)
-      const oldSaved = localStorage.getItem("mana_sports_list");
-      if (oldSaved) {
-        try {
-          const parsed = JSON.parse(oldSaved);
-          if (Array.isArray(parsed)) {
-            return parsed.map((s: string) => ({ name: s, active: true }));
-          }
-        } catch (e) {}
-      }
-    }
-    return [
-      { name: "بدنسازی", active: true },
-      { name: "فیتنس", active: true },
-      { name: "کراس‌فیت", active: true },
-      { name: "یوگا", active: true },
-      { name: "پیلاتس", active: true },
-    ];
-  });
-
-  // لیست انواع ارائه با وضعیت فعال/غیرفعال
-  const [typesList, setTypesList] = useState<ItemObj[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_package_types_list_obj");
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch (e) {
-          console.error(e);
-        }
-      }
-      const oldSaved = localStorage.getItem("mana_package_types_list");
-      if (oldSaved) {
-        try {
-          const parsed = JSON.parse(oldSaved);
-          if (Array.isArray(parsed)) {
-            return parsed.map((t: string) => ({ name: t, active: true }));
-          }
-        } catch (e) {}
-      }
-    }
-    return [
-      { name: "VIP", active: true },
-      { name: "CIP", active: true },
-      { name: "استاندارد", active: true },
-      { name: "پلاتینوم", active: true },
-    ];
-  });
-
-  const [inputValue, setInputValue] = useState("");
-  const [error, setError] = useState("");
+  const [sportsOverride, setSportsOverride] = useState<SportOrTypeItem[] | null>(null);
+  const [typesOverride, setTypesOverride] = useState<SportOrTypeItem[] | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  // ذخیره‌سازی در localStorage
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem("mana_sports_list_obj", JSON.stringify(sportsList));
+  const { data, isLoading } = useApiQuery<{
+    sports: SportOrTypeItem[];
+    packageTypes: SportOrTypeItem[];
+  }>("/api/sports-types");
+
+  const sports = sportsOverride ?? data?.sports ?? [];
+  const packageTypes = typesOverride ?? data?.packageTypes ?? [];
+
+  const { control, handleSubmit, reset, setError } = useForm<{ name: string }>({
+    resolver: zodResolver(sportOrTypeSchema),
+    defaultValues: { name: "" },
+  });
+
+  const persist = async (nextSports: SportOrTypeItem[], nextTypes: SportOrTypeItem[]) => {
+    setIsSaving(true);
+    try {
+      await apiClient.put("/api/sports-types", {
+        sports: nextSports,
+        packageTypes: nextTypes,
+      });
+      toast.success("تغییرات با موفقیت ذخیره شد.");
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در ذخیره تغییرات.");
+    } finally {
+      setIsSaving(false);
     }
-  }, [sportsList]);
+  };
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      localStorage.setItem(
-        "mana_package_types_list_obj",
-        JSON.stringify(typesList),
-      );
-    }
-  }, [typesList]);
-
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inputValue.trim();
-    if (!trimmed) {
-      setError("لطفاً عنوان را وارد کنید.");
+  const handleAdd = async (values: { name: string }) => {
+    const trimmed = values.name.trim();
+    const list = activeTab === "sports" ? sports : packageTypes;
+    if (list.some((item) => item.name === trimmed)) {
+      setError("name", { message: "این عنوان از قبل در لیست وجود دارد." });
       return;
     }
 
-    if (activeTab === "sports") {
-      if (sportsList.some((s) => s.name === trimmed)) {
-        setError("این رشته ورزشی از قبل وجود دارد.");
-        return;
-      }
-      setSportsList([...sportsList, { name: trimmed, active: true }]);
-    } else {
-      if (typesList.some((t) => t.name === trimmed)) {
-        setError("این نوع ارائه از قبل وجود دارد.");
-        return;
-      }
-      setTypesList([...typesList, { name: trimmed, active: true }]);
+    const suffix = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : trimmed.length;
+    const newItem: SportOrTypeItem = {
+      id: `${activeTab === "sports" ? "sp" : "pt"}-${suffix}`,
+      name: trimmed,
+      active: true,
+    };
+
+    const nextSports = activeTab === "sports" ? [...sports, newItem] : sports;
+    const nextTypes = activeTab === "types" ? [...packageTypes, newItem] : packageTypes;
+    setSportsOverride(nextSports);
+    setTypesOverride(nextTypes);
+    reset({ name: "" });
+    await persist(nextSports, nextTypes);
+  };
+
+  const handleToggle = async (id: string) => {
+    const nextSports =
+      activeTab === "sports"
+        ? sports.map((item) => (item.id === id ? { ...item, active: !item.active } : item))
+        : sports;
+    const nextTypes =
+      activeTab === "types"
+        ? packageTypes.map((item) => (item.id === id ? { ...item, active: !item.active } : item))
+        : packageTypes;
+    setSportsOverride(nextSports);
+    setTypesOverride(nextTypes);
+    await persist(nextSports, nextTypes);
+  };
+
+  const handleDelete = async (id: string) => {
+    const list = activeTab === "sports" ? sports : packageTypes;
+    if (list.length <= 1) {
+      toast.error("حداقل یک مورد باید باقی بماند.");
+      return;
     }
-
-    setInputValue("");
-    setError("");
+    const nextSports = activeTab === "sports" ? sports.filter((i) => i.id !== id) : sports;
+    const nextTypes = activeTab === "types" ? packageTypes.filter((i) => i.id !== id) : packageTypes;
+    setSportsOverride(nextSports);
+    setTypesOverride(nextTypes);
+    await persist(nextSports, nextTypes);
   };
 
-  const handleDelete = (name: string) => {
-    if (activeTab === "sports") {
-      if (sportsList.length <= 1) {
-        alert("حداقل باید یک رشته ورزشی وجود داشته باشد.");
-        return;
-      }
-      setSportsList(sportsList.filter((s) => s.name !== name));
-    } else {
-      if (typesList.length <= 1) {
-        alert("حداقل باید یک نوع ارائه وجود داشته باشد.");
-        return;
-      }
-      setTypesList(typesList.filter((t) => t.name !== name));
-    }
-  };
-
-  // تغییر وضعیت فعال / غیرفعال
-  const handleToggleActive = (index: number) => {
-    if (activeTab === "sports") {
-      const updated = [...sportsList];
-      updated[index].active = !updated[index].active;
-      setSportsList(updated);
-    } else {
-      const updated = [...typesList];
-      updated[index].active = !updated[index].active;
-      setTypesList(updated);
-    }
-  };
-
-  // Drag & Drop
-  const handleDragStart = (index: number) => {
-    setDraggedIndex(index);
-  };
-
-  const handleDragOver = (e: React.DragEvent, index: number) => {
+  const handleDragOver = (e: React.DragEvent, targetIndex: number) => {
     e.preventDefault();
-    if (draggedIndex === null || draggedIndex === index) return;
-
-    const list = activeTab === "sports" ? [...sportsList] : [...typesList];
-    const draggedItem = list[draggedIndex];
-
-    list.splice(draggedIndex, 1);
-    list.splice(index, 0, draggedItem);
-
-    setDraggedIndex(index);
-
-    if (activeTab === "sports") {
-      setSportsList(list);
-    } else {
-      setTypesList(list);
-    }
+    if (draggedIndex === null || draggedIndex === targetIndex) return;
+    const list = [...(activeTab === "sports" ? sports : packageTypes)];
+    const [moved] = list.splice(draggedIndex, 1);
+    list.splice(targetIndex, 0, moved);
+    setDraggedIndex(targetIndex);
+    if (activeTab === "sports") setSportsOverride(list);
+    else setTypesOverride(list);
   };
 
-  const handleDragEnd = () => {
+  const handleDragEnd = async () => {
     setDraggedIndex(null);
+    await persist(sports, packageTypes);
   };
 
-  const currentList = activeTab === "sports" ? sportsList : typesList;
+  if (isLoading) return <PageSkeleton />;
+  const currentList = activeTab === "sports" ? sports : packageTypes;
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto" dir="rtl">
-      <div className="bg-[#1d2028] p-6 rounded-3xl border border-[#3f4454] shadow-xl">
-        <h3 className="text-xl font-black text-[#b4fe6e]">
-          مدیریت رشته‌های ورزشی و نوع ارائه
-        </h3>
-        <p className="text-xs text-[#8da963] mt-1">
-          می‌توانید وضعیت فعال/غیرفعال بودن هر گزینه را تغییر دهید و ترتیب آن‌ها
-          را با کشیدن و رها کردن (Drag & Drop) مرتب کنید.
-        </p>
-      </div>
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <PageHeader
+        title="مدیریت رشته‌های ورزشی و نوع ارائه"
+        description="گزینه‌های فعال در فرم‌های ایجاد پکیج، مربی و ثبت‌نام ورزشکار نمایش داده می‌شوند."
+      />
 
-      <div className="grid grid-cols-2 gap-2 bg-[#1d2028] p-2 rounded-2xl border border-[#3f4454]">
-        <button
-          onClick={() => {
-            setActiveTab("sports");
-            setInputValue("");
-            setError("");
-          }}
-          className={`flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${
-            activeTab === "sports"
-              ? "bg-[#b4fe6e] text-[#23262f] shadow-lg"
-              : "text-[#8da963] hover:text-white"
-          }`}
-        >
-          <Dumbbell className="w-4 h-4" />
-          رشته‌های ورزشی ({sportsList.length.toLocaleString("fa-IR")})
-        </button>
-        <button
-          onClick={() => {
-            setActiveTab("types");
-            setInputValue("");
-            setError("");
-          }}
-          className={`flex items-center justify-center gap-2 py-3 rounded-xl font-bold text-sm transition-all cursor-pointer ${
-            activeTab === "types"
-              ? "bg-[#b4fe6e] text-[#23262f] shadow-lg"
-              : "text-[#8da963] hover:text-white"
-          }`}
-        >
-          <Tag className="w-4 h-4" />
-          نوع ارائه ({typesList.length.toLocaleString("fa-IR")})
-        </button>
-      </div>
+      <Tabs
+        activeTab={activeTab}
+        onChange={(tab) => {
+          setActiveTab(tab);
+          reset({ name: "" });
+        }}
+        items={[
+          { id: "sports", label: "رشته‌های ورزشی", icon: <Dumbbell className="w-4 h-4" />, badge: formatNumberFa(sports.length) },
+          { id: "types", label: "نوع ارائه", icon: <Tag className="w-4 h-4" />, badge: formatNumberFa(packageTypes.length) },
+        ]}
+      />
 
-      <form
-        onSubmit={handleAdd}
-        className="bg-[#1d2028] p-6 rounded-3xl border border-[#3f4454] shadow-xl space-y-4"
-        noValidate
-      >
-        <h4 className="text-sm font-bold text-white flex items-center gap-2">
-          {activeTab === "sports" ? (
-            <Dumbbell className="w-4 h-4 text-[#b4fe6e]" />
-          ) : (
-            <Tag className="w-4 h-4 text-[#b4fe6e]" />
-          )}
-          {activeTab === "sports"
-            ? "افزودن رشته ورزشی جدید"
-            : "افزودن نوع ارائه جدید"}
-        </h4>
-
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="flex-1 space-y-1">
-            <input
-              type="text"
-              placeholder={
-                activeTab === "sports"
-                  ? "مثل: بوکس، ایروبیک..."
-                  : "مثل: نیم‌بها، طلایی..."
-              }
-              value={inputValue}
-              onChange={(e) => {
-                setInputValue(e.target.value);
-                if (error) setError("");
-              }}
-              className={`w-full bg-[#23262f] border rounded-2xl px-4 py-3 text-sm text-[#b4fe6e] placeholder:text-[#8da963]/50 focus:outline-none transition-all ${
-                error
-                  ? "border-red-500"
-                  : "border-[#3f4454] focus:border-[#b4fe6e]"
-              }`}
+      <Card>
+        <form onSubmit={handleSubmit(handleAdd)} className="flex flex-col sm:flex-row gap-3 items-start">
+          <div className="flex-1 w-full">
+            <FormInput
+              control={control}
+              name="name"
+              placeholder={activeTab === "sports" ? "مثلاً: بوکس، پیلاتس، شنا..." : "مثلاً: VIP، طلایی، نیم‌بها..."}
             />
-            {error && (
-              <span className="text-[11px] text-red-400 block font-bold">
-                {error}
-              </span>
-            )}
           </div>
-
-          <button
-            type="submit"
-            className="flex items-center justify-center gap-2 px-6 py-3 rounded-2xl font-black text-sm bg-[#b4fe6e] text-[#23262f] cursor-pointer hover:opacity-95 shrink-0"
-          >
-            <Plus className="w-4 h-4" />
+          <Button type="submit" isLoading={isSaving} leftIcon={<Plus className="w-4 h-4" />}>
             افزودن به لیست
-          </button>
-        </div>
-      </form>
+          </Button>
+        </form>
+      </Card>
 
-      <div className="bg-[#1d2028] p-6 rounded-3xl border border-[#3f4454] shadow-xl space-y-4">
-        <div className="flex items-center justify-between">
-          <h4 className="text-sm font-bold text-white">
-            {activeTab === "sports"
-              ? "لیست رشته‌های ورزشی"
-              : "لیست انواع ارائه"}
-          </h4>
-          <span className="text-[11px] text-[#8da963] bg-[#23262f] px-3 py-1 rounded-xl border border-[#3f4454]">
-            موارد غیرفعال در فرم‌های ثبت پکیج نمایش داده نخواهند شد
+      <Card className="space-y-3">
+        <div className="flex items-center justify-between text-xs text-text-subtle pb-2 border-b border-border/60">
+          <span className="font-bold text-text-body">
+            {activeTab === "sports" ? "لیست رشته‌های ورزشی" : "لیست انواع ارائه"}
           </span>
+          <span>با کشیدن و رها کردن (Drag & Drop) ترتیب را تغییر دهید</span>
         </div>
 
         <div className="space-y-2.5">
-          {currentList.map((item, index) => (
+          {currentList.map((item, idx) => (
             <div
-              key={item.name}
+              key={item.id}
               draggable
-              onDragStart={() => handleDragStart(index)}
-              onDragOver={(e) => handleDragOver(e, index)}
+              onDragStart={() => setDraggedIndex(idx)}
+              onDragOver={(e) => handleDragOver(e, idx)}
               onDragEnd={handleDragEnd}
-              className={`flex items-center justify-between p-4 rounded-2xl bg-[#23262f] border transition-all cursor-grab active:cursor-grabbing ${
-                draggedIndex === index
-                  ? "border-[#b4fe6e] opacity-50 scale-[0.99]"
-                  : "border-[#3f4454] hover:border-[#b4fe6e]/40"
+              className={`flex items-center justify-between p-4 rounded-2xl bg-background border transition-all cursor-grab active:cursor-grabbing ${
+                draggedIndex === idx ? "border-primary opacity-60 scale-[0.99]" : "border-border hover:border-primary/40"
               }`}
             >
               <div className="flex items-center gap-3">
-                <GripVertical className="w-5 h-5 text-[#8da963] shrink-0" />
-                <span className="text-xs font-mono text-[#8da963] w-6">
-                  #{index + 1}
-                </span>
-                <span
-                  className={`text-sm font-bold ${item.active ? "text-[#b4fe6e]" : "text-gray-500 line-through"}`}
-                >
+                <GripVertical className="w-5 h-5 text-text-subtle shrink-0" />
+                <span className="text-xs font-mono text-text-subtle w-6">#{formatNumberFa(idx + 1)}</span>
+                <span className={`text-sm font-bold ${item.active ? "text-primary" : "text-text-subtle line-through"}`}>
                   {item.name}
                 </span>
               </div>
 
               <div className="flex items-center gap-2">
-                {/* دکمه وضعیت فعال / غیرفعال */}
-                <button
-                  type="button"
-                  onClick={() => handleToggleActive(index)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    item.active
-                      ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-500/20"
-                      : "bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500/20"
-                  }`}
+                <Button
+                  size="sm"
+                  variant={item.active ? "success" : "danger"}
+                  onClick={() => handleToggle(item.id)}
                 >
                   {item.active ? "فعال" : "غیرفعال"}
-                </button>
-
-                {/* دکمه حذف */}
-                <button
-                  type="button"
-                  onClick={() => handleDelete(item.name)}
-                  className="p-2 rounded-xl bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-all cursor-pointer"
-                  title="حذف"
-                >
+                </Button>
+                <Button size="icon" variant="danger" onClick={() => handleDelete(item.id)} title="حذف">
                   <Trash2 className="w-4 h-4" />
-                </button>
+                </Button>
               </div>
             </div>
           ))}
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

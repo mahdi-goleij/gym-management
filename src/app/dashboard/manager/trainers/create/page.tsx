@@ -1,50 +1,38 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import { useRouter } from "next/navigation";
-import { Trainer } from "@/types/manager";
-import AddTrainerForm from "@/components/dashboard/trainers/AddTrainerForm";
+import { useApiQuery } from "@/hooks";
+import { apiClient, ApiClientError } from "@/lib/api/client";
+import { APP_ROUTES } from "@/lib/constants";
+import type { TrainerFormValues } from "@/lib/validators";
+import { PageSkeleton, useToast } from "@/components/ui";
+import { TrainerForm } from "@/components/features/manager/TrainerForm";
+import type { SportOrTypeItem } from "@/types";
 
 export default function CreateTrainerPage() {
   const router = useRouter();
+  const toast = useToast();
+  const sportsQuery = useApiQuery<{ sports: SportOrTypeItem[] }>("/api/sports-types");
 
-  // گرفتن لیست رشته‌های ورزشی از تنظیمات یا localStorage
-  const sportsList = (() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_sports_list_obj");
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            return parsed.filter((s: { active: boolean; name: string }) => s.active).map((s: { name: string }) => s.name);
-          }
-        } catch (e) { console.error(e); }
-      }
+  if (sportsQuery.isLoading) return <PageSkeleton />;
+
+  const handleSubmit = async (values: TrainerFormValues) => {
+    try {
+      await apiClient.post("/api/trainers", values);
+      toast.success("مربی جدید با موفقیت ثبت شد.");
+      router.push(APP_ROUTES.manager.trainers);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "خطا در ثبت مربی.");
     }
-    return ["بدنسازی", "فیتنس", "کراس‌فیت", "یوگا"];
-  })();
-
-  const [trainersList] = useState<Trainer[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("mana_trainers");
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) { console.error(e); }
-      }
-    }
-    return [];
-  });
-
-  const handleSaveTrainer = (newTrainer: Trainer) => {
-    const updatedList = [newTrainer, ...trainersList];
-    localStorage.setItem("mana_trainers", JSON.stringify(updatedList));
-    router.push("/dashboard/manager/trainers");
   };
 
   return (
-    <AddTrainerForm
-      sportsList={sportsList}
-      onSaveTrainer={handleSaveTrainer}
-      onCancel={() => router.push("/dashboard/manager/trainers")}
+    <TrainerForm
+      mode="create"
+      sports={sportsQuery.data?.sports || []}
+      onSubmit={handleSubmit}
+      onCancel={() => router.push(APP_ROUTES.manager.trainers)}
     />
   );
 }
